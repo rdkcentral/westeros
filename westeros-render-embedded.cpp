@@ -58,6 +58,7 @@
 #include "linux-dmabuf/westeros-linux-dmabuf.h"
 #endif
 
+#include <climits>
 #include <vector>
 
 //#define WST_DEBUG
@@ -1128,6 +1129,12 @@ static void wstRendererEMBCommitShm( WstRendererEMB *renderer, WstRenderSurface 
          
          if ( type == GL_UNSIGNED_BYTE )
          {
+            // Check for overflow in width*4
+            if ( width > (INT_MAX / 4) )
+            {
+               printf("wstRendererEMBCommitShm: width %d too large for 4-byte format\n", width);
+               return;
+            }
             const size_t minStride = (size_t)width * 4u;
             if ((size_t)stride < minStride)
             {
@@ -1138,6 +1145,12 @@ static void wstRendererEMBCommitShm( WstRendererEMB *renderer, WstRenderSurface 
          }
          else if ( type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4 )
          {
+            // Check for overflow in width*2 
+            if ( width > (INT_MAX / 2) )
+            {
+               printf("wstRendererEMBCommitShm: width %d too large for 2-byte format\n", width);
+               return;
+            }
             const size_t rowBytes = (size_t)width * 2u;
             const size_t minStride = (rowBytes + 3u) & ~3u;
             if ((size_t)stride < minStride)
@@ -1237,11 +1250,51 @@ static void wstRendererEMBCommitShm( WstRendererEMB *renderer, WstRenderSurface 
                }
             }
             
+            // Compact buffer rows if stride > width*bpp to prevent texture corruption
+            // glTexImage2D in GLES2 doesn't support row stride, so padding must be removed
+            int bytesPerPixel= 0;
+            if ( type == GL_UNSIGNED_BYTE )
+            {
+               bytesPerPixel= 4; // RGBA or BGRA
+            }
+            else if ( type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4 )
+            {
+               bytesPerPixel= 2;
+            }
+            
+            size_t compactRowSize= 0;
+            if ( bytesPerPixel > 0 )
+            {
+               // Calculate compact row size with 4-byte alignment for GL_UNPACK_ALIGNMENT=4
+               const size_t unalignedSize= (size_t)width * bytesPerPixel;
+               compactRowSize= (unalignedSize + 3) & ~3u;  // Round up to 4-byte boundary
+               
+               if ( (size_t)stride > compactRowSize )
+               {
+                  unsigned char *srcData= surface->mem;
+                  unsigned char *dstData= surface->mem;
+                  for ( int y= 0; y < height; ++y )
+                  {
+                     if ( srcData != dstData )
+                     {
+                        memmove( dstData, srcData, unalignedSize );
+                        // Zero out padding to maintain alignment
+                        if ( unalignedSize < compactRowSize )
+                        {
+                           memset( dstData + unalignedSize, 0, compactRowSize - unalignedSize );
+                        }
+                     }
+                     srcData+= stride;
+                     dstData+= compactRowSize;
+                  }
+               }
+            }
+            
             surface->bufferWidth= width;
             surface->bufferHeight= height;
             surface->memWidth= width;
             surface->memHeight= height;
-            surface->memStride= stride;
+            surface->memStride= stride; 
             surface->memFormatGL= formatGL;
             surface->memType= type;
             surface->memDirty= true;

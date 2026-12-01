@@ -36,12 +36,19 @@
 
 #define WST_UNUSED(x) ((void)(x))
 
-typedef struct bufferInfo bufferInfo;
+typedef struct bufferInfo
+{
+   WstNestedConnection *nc;
+   struct wl_surface *surface;
+   struct wl_resource *bufferRemote;
+   struct wl_listener bufferRemoteDestroyListener;
+} bufferInfo;
 
 typedef struct _WstNestedSurfaceInfo
 {
    struct wl_surface *surface;
    struct wl_buffer *buffer;
+   bufferInfo *binfo;
 } WstNestedSurfaceInfo;
 
 typedef struct _WstNestedBufferInfo
@@ -837,6 +844,20 @@ void WstNestedConnectionDestroy( WstNestedConnection *nc )
          nc->display= 0;
       }
       nc->surfaceMap.clear();
+      // Clean up any orphaned buffer listeners before destroying connection
+      pthread_mutex_lock( &nc->buffersToReleaseMutex );
+      for ( std::vector<WstNestedBufferInfo>::iterator it= nc->buffersToRelease.begin();
+            it != nc->buffersToRelease.end(); ++it )
+      {
+         bufferInfo *binfo= (*it).binfo;
+         if ( binfo )
+         {
+            wl_list_remove( &binfo->bufferRemoteDestroyListener.link );
+            free( binfo );
+         }
+      }
+      nc->buffersToRelease.clear();
+      pthread_mutex_unlock( &nc->buffersToReleaseMutex );
       pthread_mutex_destroy( &nc->buffersToReleaseMutex );
       free( nc );
    }
@@ -880,6 +901,7 @@ struct wl_surface* WstNestedConnectionCreateSurface( WstNestedConnection *nc )
       {
          surfaceInfo->surface= surface;
          surfaceInfo->buffer= 0;
+         surfaceInfo->binfo= 0;
          nc->surfaceInfoMap.insert( std::pair<struct wl_surface*,WstNestedSurfaceInfo*>( surface, surfaceInfo ) );     
       }
       wl_display_flush( nc->display );      
@@ -908,6 +930,20 @@ void WstNestedConnectionDestroySurface( WstNestedConnection *nc, struct wl_surfa
             {
                wl_buffer_destroy( surfaceInfo->buffer );
             }
+            // Clean up in-flight buffer state if present
+            if ( surfaceInfo->binfo )
+            {
+               bufferInfo *binfo= surfaceInfo->binfo;
+               // Send release event if remote resource still exists
+               if ( binfo->bufferRemote )
+               {
+                  wl_buffer_send_release( binfo->bufferRemote );
+                  binfo->bufferRemote= NULL;
+               }
+               // Unlink listener before freeing
+               wl_list_remove( &binfo->bufferRemoteDestroyListener.link );
+               free( binfo );
+            }
             free( surfaceInfo );
             nc->surfaceInfoMap.erase(it);
          }
@@ -918,7 +954,22 @@ void WstNestedConnectionDestroySurface( WstNestedConnection *nc, struct wl_surfa
                it != nc->buffersToRelease.end(); )
          {
             if ( surface == (*it).surface )
+            {
+               bufferInfo *binfo= (*it).binfo;
+               if ( binfo )
+               {
+                  // Send release event before freeing if remote resource still exists
+                  if ( binfo->bufferRemote )
+                  {
+                     wl_buffer_send_release( binfo->bufferRemote );
+                     binfo->bufferRemote= NULL;
+                  }
+                  // Unlink listener before freeing to prevent callback on stale state
+                  wl_list_remove( &binfo->bufferRemoteDestroyListener.link );
+                  free( binfo );
+               }
                it = nc->buffersToRelease.erase(it);
+            }
             else
                 ++it;
          }         
@@ -1045,15 +1096,7 @@ void WstNestedConnectionAttachAndCommit( WstNestedConnection *nc,
       wl_surface_commit( surface );
       wl_display_flush( nc->display );      
    }
-}                                          
-
-typedef struct bufferInfo
-{
-   WstNestedConnection *nc;
-   struct wl_surface *surface;
-   struct wl_resource *bufferRemote;
-   struct wl_listener bufferRemoteDestroyListener;
-} bufferInfo;
+}
 
 static void buffer_remote_destroy_notify( struct wl_listener *listener, void *data )
 {
@@ -1094,7 +1137,14 @@ static void buffer_release( void *data, struct wl_buffer *buffer )
       if ( it != binfo->nc->surfaceInfoMap.end() )
       {
          WstNestedSurfaceInfo *surfaceInfo= it->second;
-         surfaceInfo->buffer= 0;
+         if ( surfaceInfo->buffer == buffer )
+         {
+            surfaceInfo->buffer= 0;
+            if ( surfaceInfo->binfo == binfo )
+            {
+               surfaceInfo->binfo= 0;
+            }
+         }
          if ( bufferRemote )
          {
             WstNestedBufferInfo bufferInfo;
@@ -1177,6 +1227,7 @@ void WstNestedConnectionAttachAndCommitDevice( WstNestedConnection *nc,
                {
                   WstNestedSurfaceInfo *surfaceInfo= it->second;
                   surfaceInfo->buffer= buffer;
+                  surfaceInfo->binfo= binfo;
                }
             }
          }
@@ -1219,6 +1270,7 @@ void WstNestedConnectionAttachAndCommitClone( WstNestedConnection *nc,
          {
             WstNestedSurfaceInfo *surfaceInfo= it->second;
             surfaceInfo->buffer= bufferClone;
+            surfaceInfo->binfo= binfo;
          }
       }
       wl_surface_attach( surface, bufferClone, 0, 0 );
