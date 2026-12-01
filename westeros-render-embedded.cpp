@@ -58,6 +58,7 @@
 #include "linux-dmabuf/westeros-linux-dmabuf.h"
 #endif
 
+#include <climits>
 #include <vector>
 
 //#define WST_DEBUG
@@ -1128,6 +1129,12 @@ static void wstRendererEMBCommitShm( WstRendererEMB *renderer, WstRenderSurface 
          
          if ( type == GL_UNSIGNED_BYTE )
          {
+            // Check for overflow in width*4
+            if ( width > (INT_MAX / 4) )
+            {
+               printf("wstRendererEMBCommitShm: width %d too large for 4-byte format\n", width);
+               return;
+            }
             const size_t minStride = (size_t)width * 4u;
             if ((size_t)stride < minStride)
             {
@@ -1138,6 +1145,12 @@ static void wstRendererEMBCommitShm( WstRendererEMB *renderer, WstRenderSurface 
          }
          else if ( type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4 )
          {
+            // Check for overflow in width*2 
+            if ( width > (INT_MAX / 2) )
+            {
+               printf("wstRendererEMBCommitShm: width %d too large for 2-byte format\n", width);
+               return;
+            }
             const size_t rowBytes = (size_t)width * 2u;
             const size_t minStride = (rowBytes + 3u) & ~3u;
             if ((size_t)stride < minStride)
@@ -1241,7 +1254,7 @@ static void wstRendererEMBCommitShm( WstRendererEMB *renderer, WstRenderSurface 
             surface->bufferHeight= height;
             surface->memWidth= width;
             surface->memHeight= height;
-            surface->memStride= stride;
+            surface->memStride= stride; 
             surface->memFormatGL= formatGL;
             surface->memType= type;
             surface->memDirty= true;
