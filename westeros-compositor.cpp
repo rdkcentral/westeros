@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 #include "westeros-compositor.h"
+#include "westeros-compositor-event-queue.h"
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -122,8 +123,6 @@
 #define TRACE2(...)                 INT_TRACE2(__VA_ARGS__)
 #define TRACE3(...)                 INT_TRACE3(__VA_ARGS__)
 
-#define WST_EVENT_QUEUE_SIZE (64)
-
 #define VPCBRIDGE_SIGNAL (INT_MIN)
 
 typedef void* (*PFNGETDEVICEBUFFERFROMRESOURCE)( struct wl_resource *resource );
@@ -135,38 +134,11 @@ typedef struct wl_buffer* (*PFNREMOTECLONEBUFFERFROMRESOURCE)( struct wl_display
                                                                int *width,
                                                                int *height );
 
-typedef enum _WstEventType
-{
-   WstEventType_key,
-   WstEventType_keyCode,
-   WstEventType_keyModifiers,
-   WstEventType_pointerEnter,
-   WstEventType_pointerLeave,
-   WstEventType_pointerMove,
-   WstEventType_pointerButton,
-   WstEventType_touchDown,
-   WstEventType_touchUp,
-   WstEventType_touchMotion,
-   WstEventType_touchFrame,
-   WstEventType_resolutionChangeBegin,
-   WstEventType_resolutionChangeEnd
-} WstEventType;
-
 typedef enum
 {
    WstPipeDescriptor_ParentRead = 0,
    WstPipeDescriptor_ChildWrite = 1
 } WstPipeDescriptor;
-
-typedef struct _WstEvent
-{
-   WstEventType type;
-   void *p1;
-   unsigned int v1;
-   unsigned int v2;
-   unsigned int v3;
-   unsigned int v4;
-} WstEvent;
 
 typedef struct _WstContext WstContext;
 typedef struct _WstSurface WstSurface;
@@ -559,7 +531,7 @@ typedef struct _WstCompositor
 
    bool destroyed;
 
-   int eventIndex;
+   WstEventRing eventRing;
    WstEvent eventQueue[WST_EVENT_QUEUE_SIZE];
 } WstCompositor;
 
@@ -576,6 +548,19 @@ static long long wstGetCurrentTimeMillis(void);
 static bool wstCompositorCheckForRepeaterSupport( WstContext *ctx );
 static void wstCompositorDestroyVirtual( WstCompositor *wctx );
 static void wstCompositorProcessEvents( WstCompositor *wctx );
+
+// Reserves the next slot in the bounded event ring; caller must hold ctx->mutex.
+// When full, a motion event is merged into the newest queued entry of the same kind.
+// Any other event is dropped and counted. Returns NULL if nothing was queued for writing.
+static WstEvent* wstCompositorQueueEvent( WstCompositor *wctx, WstEventType type, unsigned int id )
+{
+   return wstEventRingReserve( &wctx->eventRing, wctx->eventQueue, type, id );
+}
+
+static void wstCompositorLinearizeEvents( WstCompositor *wctx )
+{
+   wstEventRingLinearize( &wctx->eventRing, wctx->eventQueue );
+}
 static void wstContextProcessEvents( WstContext *ctx );
 static void wstCompositorComposeFrame( WstContext *ctx, uint32_t frameTime );
 static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime );
@@ -2183,11 +2168,7 @@ void WstCompositorResolutionChangeBegin( WstCompositor *wctx )
 
       if ( !ctx->isNested && !ctx->isEmbedded )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_resolutionChangeBegin;
-
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         wstCompositorQueueEvent( wctx, WstEventType_resolutionChangeBegin, 0 );
 
          ctx->allowImmediateRepaint= true;
          wstCompositorScheduleRepaint( ctx );
@@ -2212,13 +2193,12 @@ void WstCompositorResolutionChangeEnd( WstCompositor *wctx, int width, int heigh
 
       if ( !ctx->isNested && !ctx->isEmbedded )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_resolutionChangeEnd;
-         wctx->eventQueue[eventIndex].v1= width;
-         wctx->eventQueue[eventIndex].v2= height;
-
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_resolutionChangeEnd, 0 );
+         if ( event )
+         {
+            event->v1= width;
+            event->v2= height;
+         }
 
          ctx->allowImmediateRepaint= true;
          wstCompositorScheduleRepaint( ctx );
@@ -3203,14 +3183,13 @@ void WstCompositorKeyEvent( WstCompositor *wctx, int keyCode, unsigned int keySt
 
       if ( ctx->seat && !ctx->isNested )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_key;
-         wctx->eventQueue[eventIndex].v1= keyCode;
-         wctx->eventQueue[eventIndex].v2= keyState;
-         wctx->eventQueue[eventIndex].v3= modifiers;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_key, 0 );
+         if ( event )
+         {
+            event->v1= keyCode;
+            event->v2= keyState;
+            event->v3= modifiers;
+         }
       }
 
       pthread_mutex_unlock( &ctx->mutex );
@@ -3227,14 +3206,13 @@ void WstCompositorPointerEnter( WstCompositor *wctx )
 
       if ( ctx->seat && !ctx->isNested )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerEnter;
-         wctx->eventQueue[eventIndex].v1= 0;
-         wctx->eventQueue[eventIndex].v2= 0;
-         wctx->eventQueue[eventIndex].p1= 0;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerEnter, 0 );
+         if ( event )
+         {
+            event->v1= 0;
+            event->v2= 0;
+            event->p1= 0;
+         }
       }
 
       pthread_mutex_unlock( &ctx->mutex );
@@ -3251,12 +3229,11 @@ void WstCompositorPointerLeave( WstCompositor *wctx )
 
       if ( ctx->seat && !ctx->isNested )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerLeave;
-         wctx->eventQueue[eventIndex].p1= 0;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerLeave, 0 );
+         if ( event )
+         {
+            event->p1= 0;
+         }
       }
 
       pthread_mutex_unlock( &ctx->mutex );
@@ -3273,13 +3250,12 @@ void WstCompositorPointerMoveEvent( WstCompositor *wctx, int x, int y )
 
       if ( ctx->seat && !ctx->isNested )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerMove;
-         wctx->eventQueue[eventIndex].v1= x;
-         wctx->eventQueue[eventIndex].v2= y;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerMove, 0 );
+         if ( event )
+         {
+            event->v1= x;
+            event->v2= y;
+         }
       }
 
       pthread_mutex_unlock( &ctx->mutex );
@@ -3296,14 +3272,13 @@ void WstCompositorPointerButtonEvent( WstCompositor *wctx, unsigned int button, 
 
       if ( ctx->seat && !ctx->isNested )
       {
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerButton;
-         wctx->eventQueue[eventIndex].v1= button;
-         wctx->eventQueue[eventIndex].v2= buttonState;
-         wctx->eventQueue[eventIndex].v3= 0; //no time
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerButton, 0 );
+         if ( event )
+         {
+            event->v1= button;
+            event->v2= buttonState;
+            event->v3= 0; //no time
+         }
       }
 
       pthread_mutex_unlock( &ctx->mutex );
@@ -3320,42 +3295,47 @@ void WstCompositorTouchEvent( WstCompositor *wctx, WstTouchSet *touchSet )
 
       pthread_mutex_lock( &ctx->mutex );
 
-      int eventIndex= wctx->eventIndex;
-
       for( int i= 0; i < WST_MAX_TOUCH; ++i )
       {
          if ( touchSet->touch[i].valid )
          {
+            WstEvent *event= 0;
+
             if ( touchSet->touch[i].starting )
             {
-               wctx->eventQueue[eventIndex].type= WstEventType_touchDown;
-               wctx->eventQueue[eventIndex].v1= time;
-               wctx->eventQueue[eventIndex].v2= touchSet->touch[i].id;
-               wctx->eventQueue[eventIndex].v3= touchSet->touch[i].x;
-               wctx->eventQueue[eventIndex].v4= touchSet->touch[i].y;
-               wctx->eventQueue[eventIndex].p1= 0;
-               ++eventIndex;
-               assert( eventIndex < WST_EVENT_QUEUE_SIZE );
-               queuedEvents= true;
+               event= wstCompositorQueueEvent( wctx, WstEventType_touchDown, 0 );
+               if ( event )
+               {
+                  event->v1= time;
+                  event->v2= touchSet->touch[i].id;
+                  event->v3= touchSet->touch[i].x;
+                  event->v4= touchSet->touch[i].y;
+                  event->p1= 0;
+               }
             }
             else if ( touchSet->touch[i].stopping )
             {
-               wctx->eventQueue[eventIndex].type= WstEventType_touchUp;
-               wctx->eventQueue[eventIndex].v1= time;
-               wctx->eventQueue[eventIndex].v2= touchSet->touch[i].id;
-               ++eventIndex;
-               assert( eventIndex < WST_EVENT_QUEUE_SIZE );
-               queuedEvents= true;
+               event= wstCompositorQueueEvent( wctx, WstEventType_touchUp, 0 );
+               if ( event )
+               {
+                  event->v1= time;
+                  event->v2= touchSet->touch[i].id;
+               }
             }
             else if ( touchSet->touch[i].moved )
             {
-               wctx->eventQueue[eventIndex].type= WstEventType_touchMotion;
-               wctx->eventQueue[eventIndex].v1= time;
-               wctx->eventQueue[eventIndex].v2= touchSet->touch[i].id;
-               wctx->eventQueue[eventIndex].v3= touchSet->touch[i].x;
-               wctx->eventQueue[eventIndex].v4= touchSet->touch[i].y;
-               ++eventIndex;
-               assert( eventIndex < WST_EVENT_QUEUE_SIZE );
+               event= wstCompositorQueueEvent( wctx, WstEventType_touchMotion, touchSet->touch[i].id );
+               if ( event )
+               {
+                  event->v1= time;
+                  event->v2= touchSet->touch[i].id;
+                  event->v3= touchSet->touch[i].x;
+                  event->v4= touchSet->touch[i].y;
+               }
+            }
+
+            if ( event )
+            {
                queuedEvents= true;
             }
          }
@@ -3363,12 +3343,8 @@ void WstCompositorTouchEvent( WstCompositor *wctx, WstTouchSet *touchSet )
 
       if ( queuedEvents )
       {
-         wctx->eventQueue[eventIndex].type= WstEventType_touchFrame;
-         ++eventIndex;
-         assert( eventIndex < WST_EVENT_QUEUE_SIZE );
+         wstCompositorQueueEvent( wctx, WstEventType_touchFrame, 0 );
       }
-
-      wctx->eventIndex= eventIndex;
 
       pthread_mutex_unlock( &ctx->mutex );
    }
@@ -4837,7 +4813,15 @@ static void wstCompositorProcessEvents( WstCompositor *wctx )
       wstOutputChangeSize( wctx );
    }
    
-   for( i= 0; i < wctx->eventIndex; ++i )
+   if ( wctx->eventRing.dropCount )
+   {
+      WARNING("wstCompositorProcessEvents: event queue full, dropped %u events", wctx->eventRing.dropCount );
+      wctx->eventRing.dropCount= 0;
+   }
+
+   wstCompositorLinearizeEvents( wctx );
+
+   for( i= 0; i < wctx->eventRing.count; ++i )
    {
       switch( wctx->eventQueue[i].type )
       {
@@ -5043,7 +5027,7 @@ static void wstCompositorProcessEvents( WstCompositor *wctx )
             break;
       }
    }
-   wctx->eventIndex= 0;
+   wstEventRingConsume( &wctx->eventRing );
 }
 
 static void wstContextProcessEvents( WstContext *ctx )
@@ -8313,15 +8297,14 @@ static void wstDefaultNestedKeyboardHandleKey( void *userData, uint32_t time, ui
       else
       {
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
          pthread_mutex_lock( &ctx->mutex );
-         wctx->eventQueue[eventIndex].type= WstEventType_keyCode;
-         wctx->eventQueue[eventIndex].v1= time;
-         wctx->eventQueue[eventIndex].v2= key;
-         wctx->eventQueue[eventIndex].v3= state;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_keyCode, 0 );
+         if ( event )
+         {
+            event->v1= time;
+            event->v2= key;
+            event->v3= state;
+         }
          pthread_mutex_unlock( &ctx->mutex );         
       }
    }   
@@ -8342,16 +8325,15 @@ static void wstDefaultNestedKeyboardHandleModifiers( void *userData, uint32_t mo
       else
       {
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
          pthread_mutex_lock( &ctx->mutex );
-         wctx->eventQueue[eventIndex].type= WstEventType_keyModifiers;
-         wctx->eventQueue[eventIndex].v1= mods_depressed;
-         wctx->eventQueue[eventIndex].v2= mods_latched;
-         wctx->eventQueue[eventIndex].v3= mods_locked;
-         wctx->eventQueue[eventIndex].v4= group;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_keyModifiers, 0 );
+         if ( event )
+         {
+            event->v1= mods_depressed;
+            event->v2= mods_latched;
+            event->v3= mods_locked;
+            event->v4= group;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8396,19 +8378,17 @@ static void wstDefaultNestedPointerHandleEnter( void *userData, struct wl_surfac
       {
          int x, y;
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
-         
          x= wl_fixed_to_int( sx );
          y= wl_fixed_to_int( sy );
 
          pthread_mutex_lock( &ctx->mutex );
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerEnter;
-         wctx->eventQueue[eventIndex].v1= x;
-         wctx->eventQueue[eventIndex].v2= y;
-         wctx->eventQueue[eventIndex].p1= surfaceNested;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerEnter, 0 );
+         if ( event )
+         {
+            event->v1= x;
+            event->v2= y;
+            event->p1= surfaceNested;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8427,12 +8407,8 @@ static void wstDefaultNestedPointerHandleLeave( void *userData, struct wl_surfac
       else
       {
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
          pthread_mutex_lock( &ctx->mutex );
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerLeave;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         wstCompositorQueueEvent( wctx, WstEventType_pointerLeave, 0 );
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8453,18 +8429,16 @@ static void wstDefaultNestedPointerHandleMotion( void *userData, uint32_t time, 
       {
          int x, y;
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
-         
          x= wl_fixed_to_int( sx );
          y= wl_fixed_to_int( sy );
 
          pthread_mutex_lock( &ctx->mutex );
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerMove;
-         wctx->eventQueue[eventIndex].v1= x;
-         wctx->eventQueue[eventIndex].v2= y;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerMove, 0 );
+         if ( event )
+         {
+            event->v1= x;
+            event->v2= y;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8484,16 +8458,15 @@ static void wstDefaultNestedPointerHandleButton( void *userData, uint32_t time, 
       else
       {
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
          pthread_mutex_lock( &ctx->mutex );
-         wctx->eventQueue[eventIndex].type= WstEventType_pointerButton;
-         wctx->eventQueue[eventIndex].v1= button;
-         wctx->eventQueue[eventIndex].v2= state;
-         wctx->eventQueue[eventIndex].v3= 1; // have time
-         wctx->eventQueue[eventIndex].v4= time;
-         
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_pointerButton, 0 );
+         if ( event )
+         {
+            event->v1= button;
+            event->v2= state;
+            event->v3= 1; // have time
+            event->v4= time;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8537,16 +8510,15 @@ static void wstDefaultNestedTouchHandleDown( void *userData, struct wl_surface *
 
          pthread_mutex_lock( &ctx->mutex );
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_touchDown;
-         wctx->eventQueue[eventIndex].v1= time;
-         wctx->eventQueue[eventIndex].v2= id;
-         wctx->eventQueue[eventIndex].v3= x;
-         wctx->eventQueue[eventIndex].v4= y;
-         wctx->eventQueue[eventIndex].p1= surfaceNested;
-
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_touchDown, 0 );
+         if ( event )
+         {
+            event->v1= time;
+            event->v2= id;
+            event->v3= x;
+            event->v4= y;
+            event->p1= surfaceNested;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8567,13 +8539,12 @@ static void wstDefaultNestedTouchHandleUp( void *userData, uint32_t time, int32_
       {
          pthread_mutex_lock( &ctx->mutex );
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_touchUp;
-         wctx->eventQueue[eventIndex].v1= time;
-         wctx->eventQueue[eventIndex].v2= id;
-
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_touchUp, 0 );
+         if ( event )
+         {
+            event->v1= time;
+            event->v2= id;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8599,15 +8570,14 @@ static void wstDefaultNestedTouchHandleMotion( void *userData, uint32_t time, in
 
          pthread_mutex_lock( &ctx->mutex );
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_touchMotion;
-         wctx->eventQueue[eventIndex].v1= time;
-         wctx->eventQueue[eventIndex].v2= id;
-         wctx->eventQueue[eventIndex].v3= x;
-         wctx->eventQueue[eventIndex].v4= y;
-
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         WstEvent *event= wstCompositorQueueEvent( wctx, WstEventType_touchMotion, id );
+         if ( event )
+         {
+            event->v1= time;
+            event->v2= id;
+            event->v3= x;
+            event->v4= y;
+         }
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
@@ -8627,11 +8597,7 @@ static void wstDefaultNestedTouchHandleFrame( void *userData )
       {
          pthread_mutex_lock( &ctx->mutex );
          WstCompositor *wctx= ctx->wctx;
-         int eventIndex= wctx->eventIndex;
-         wctx->eventQueue[eventIndex].type= WstEventType_touchFrame;
-
-         ++wctx->eventIndex;
-         assert( wctx->eventIndex < WST_EVENT_QUEUE_SIZE );
+         wstCompositorQueueEvent( wctx, WstEventType_touchFrame, 0 );
          pthread_mutex_unlock( &ctx->mutex );
       }
    }
