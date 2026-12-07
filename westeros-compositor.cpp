@@ -628,6 +628,7 @@ static void wstISurfaceDamage(struct wl_client *client,
                               int32_t x, int32_t y, int32_t width, int32_t height);
 static void wstISurfaceFrame(struct wl_client *client,
                              struct wl_resource *resource, uint32_t callback);
+static void wstFrameCallbackDestroy( struct wl_resource *resource );
 static void wstISurfaceSetOpaqueRegion(struct wl_client *client,
                                        struct wl_resource *resource,
                                        struct wl_resource *regionResource);
@@ -1171,7 +1172,7 @@ WstCompositor* WstCompositorCreate()
       g_activeLevel= level;
    }
 
-   INFO("westeros (core) version " WESTEROS_VERSION_FMT, WESTEROS_VERSION );
+   INFO( "westeros version " WESTEROS_VERSION_STRING );
    
    wctx= (WstCompositor*)calloc( 1, sizeof(WstCompositor) );
    if ( wctx )
@@ -5250,11 +5251,10 @@ static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime )
       while( !wl_list_empty( &surface->frameCallbackList ) )
       {
          fcb= wl_container_of( surface->frameCallbackList.next, fcb, link);
-         wl_list_remove( surface->frameCallbackList.next );
          TRACE_MONARCH("wl_callback_send_done\n");
          wl_callback_send_done( fcb->resource, frameTime );
+         // wstFrameCallbackDestroy unlinks and frees fcb
          wl_resource_destroy( fcb->resource );
-         free(fcb);
       }
    }
 }
@@ -6341,9 +6341,8 @@ static void wstSurfaceDestroy( WstSurface *surface )
    while( !wl_list_empty( &surface->frameCallbackList ) )
    {
       fcb= wl_container_of( surface->frameCallbackList.next, fcb, link);
-      wl_list_remove( surface->frameCallbackList.next );
+      // wstFrameCallbackDestroy unlinks and frees fcb
       wl_resource_destroy(fcb->resource);
-      free(fcb);      
    }
 
    assert(surface->resource == NULL);
@@ -6836,8 +6835,23 @@ static void wstISurfaceFrame(struct wl_client *client,
       free(fcb);
       return;
    }
-   
+
+   // The callback resource owns fcb: whichever of the callback or its surface is
+   // destroyed first (e.g. in id order during wl_client_destroy), the destructor
+   // unlinks fcb so the surface never touches a freed callback resource.
+   wl_resource_set_implementation( fcb->resource, NULL, fcb, wstFrameCallbackDestroy );
    wl_list_insert( surface->frameCallbackList.prev, &fcb->link );
+}
+
+static void wstFrameCallbackDestroy( struct wl_resource *resource )
+{
+   WstSurfaceFrameCallback *fcb= (WstSurfaceFrameCallback*)wl_resource_get_user_data(resource);
+
+   if ( fcb )
+   {
+      wl_list_remove( &fcb->link );
+      free( fcb );
+   }
 }
 
 static void wstISurfaceSetOpaqueRegion(struct wl_client *client,
