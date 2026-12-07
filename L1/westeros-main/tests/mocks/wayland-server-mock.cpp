@@ -22,6 +22,7 @@
  */
 #include "wayland-server.h"
 #include "xdg-shell-server-protocol.h"
+#include "wayland-server-mock-track.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -43,6 +44,68 @@ struct MockEventLoopState {
 std::map<wl_display *, MockDisplayState> g_displayState;
 std::map<wl_event_loop *, MockEventLoopState> g_eventLoopState;
 std::map<wl_client *, wl_display *> g_clientDisplays;
+
+// Resource lifetime tracking. A resource is "live" from wl_resource_create
+// until wl_resource_destroy. Destroying a resource that is not live (already
+// destroyed, or never created here) is counted and otherwise ignored, so a
+// stale-pointer destroy becomes a deterministic test failure rather than
+// undefined behaviour.
+std::map<wl_resource *, bool> g_liveResources;
+std::map<const wl_interface *, int> g_destructorCallsByInterface;
+int g_invalidResourceDestroyCount = 0;
+int g_callbackSendDoneCount = 0;
+}
+
+void mockResourceTrackingReset(void) {
+    g_destructorCallsByInterface.clear();
+    g_invalidResourceDestroyCount = 0;
+    g_callbackSendDoneCount = 0;
+}
+
+bool mockResourceIsLive(wl_resource *resource) {
+    return g_liveResources.find(resource) != g_liveResources.end();
+}
+
+int mockResourceLiveCountForClient(wl_client *client) {
+    int count = 0;
+    for (const auto &entry : g_liveResources) {
+        if (entry.first->client == client) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int mockResourceDestructorCalls(const wl_interface *interface) {
+    auto it = g_destructorCallsByInterface.find(interface);
+    return it != g_destructorCallsByInterface.end() ? it->second : 0;
+}
+
+int mockResourceInvalidDestroyCount(void) {
+    return g_invalidResourceDestroyCount;
+}
+
+int mockCallbackSendDoneCount(void) {
+    return g_callbackSendDoneCount;
+}
+
+void mockClientDestroyResourcesInIdOrder(wl_client *client) {
+    // libwayland's wl_client_destroy destroys a client's objects in ascending
+    // object-id order. Re-scan after every destroy since destructors may
+    // destroy other resources of the same client.
+    for (;;) {
+        wl_resource *lowest = nullptr;
+        for (const auto &entry : g_liveResources) {
+            wl_resource *resource = entry.first;
+            if (resource->client == client && (!lowest || resource->id < lowest->id)) {
+                lowest = resource;
+            }
+        }
+        if (!lowest) {
+            break;
+        }
+        wl_resource_destroy(lowest);
+    }
 }
 
 // Display functions
@@ -127,12 +190,20 @@ wl_resource* wl_resource_create(wl_client *client, const wl_interface *interface
     resource->id = id;
     resource->data = nullptr;
     resource->destroy = nullptr;
+    g_liveResources[resource] = true;
     return resource;
 }
 
 void wl_resource_destroy(wl_resource *resource) {
     if (!resource) return;
+    auto live = g_liveResources.find(resource);
+    if (live == g_liveResources.end()) {
+        ++g_invalidResourceDestroyCount;
+        return;
+    }
+    g_liveResources.erase(live);
     if (resource->destroy) {
+        ++g_destructorCallsByInterface[resource->interface];
         resource->destroy(resource);
     }
     delete resource;
@@ -588,7 +659,10 @@ void wl_shm_send_format(wl_resource *resource, uint32_t format) {
 }
 
 void wl_callback_send_done(wl_resource *resource, uint32_t callback_data) {
-    (void)resource; (void)callback_data;
+    (void)callback_data;
+    if (resource && mockResourceIsLive(resource)) {
+        ++g_callbackSendDoneCount;
+    }
 }
 
 }
