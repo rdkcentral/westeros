@@ -162,6 +162,71 @@ if(GTest_FOUND OR GTEST_FOUND)
     )
     
     message(STATUS "    ✓ Westeros Nested L1 tests configured")
+
+    # Westeros frame callback ownership L1 tests. The test file includes
+    # westeros-compositor.cpp directly to reach its static protocol handlers,
+    # so the compositor source is not listed here.
+    add_executable(test_westeros_frame_callback_l1
+        ${WESTEROS_MAIN_TEST_DIR}/westeros_frame_callback_test.cpp
+        ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
+        ${WESTEROS_MAIN_SRC_ROOT}/westeros-nested.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/wayland-server-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/wayland-client-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/simpleshell-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/egl-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/xkbcommon-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/gstreamer-mock.cpp
+    )
+
+    target_include_directories(test_westeros_frame_callback_l1 PRIVATE
+        ${WESTEROS_MAIN_SRC_ROOT}  # For source files
+        ${WESTEROS_MAIN_SRC_ROOT}/simpleshell  # For simpleshell headers
+        ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
+        ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
+        ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
+    )
+
+    target_link_libraries(test_westeros_frame_callback_l1
+        westeros-test-common
+        GTest::gtest
+        GTest::gtest_main
+        GTest::gmock
+        ${CMAKE_DL_LIBS}
+        pthread
+    )
+
+    target_compile_definitions(test_westeros_frame_callback_l1 PRIVATE
+        UNIT_TEST
+        USE_XDG_STABLE  # Use XDG stable protocol version
+        WESTEROS_HAVE_WAYLAND_EGL  # Enable Wayland EGL support
+    )
+
+    target_compile_options(test_westeros_frame_callback_l1 PRIVATE
+        -Wno-error
+        -Wno-c++20-extensions
+        -Wno-unused-function
+        -Wno-unused-parameter
+        -Wno-unused-variable
+        -Wno-missing-field-initializers
+        -Wno-format
+        -Wno-type-limits
+    )
+
+    if(ENABLE_COVERAGE)
+        target_compile_options(test_westeros_frame_callback_l1 PRIVATE --coverage -fprofile-arcs -ftest-coverage)
+        target_link_options(test_westeros_frame_callback_l1 PRIVATE --coverage)
+    endif()
+
+    add_test(NAME WesterosFrameCallbackL1Tests COMMAND test_westeros_frame_callback_l1)
+    set_tests_properties(WesterosFrameCallbackL1Tests PROPERTIES
+        TIMEOUT 300
+        LABELS "L1;WesterosMain;Component"
+    )
+
+    message(STATUS "    ✓ Westeros Frame Callback L1 tests configured")
 endif()
 
 message(STATUS "    ✓ Westeros Main test suite configured")
