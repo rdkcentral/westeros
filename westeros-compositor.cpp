@@ -4390,18 +4390,24 @@ static void* wstCompositorThread( void *arg )
 
          if ( !ctx->finishFrameSource )
          {
-            ERROR("unable to create finish frame source\n");
+            ERROR("unable to create finish frame source, disabling betterFrameDone\n");
             if ( ctx->finishFrameFd >= 0 )
             {
                close( ctx->finishFrameFd );
                ctx->finishFrameFd= -1;
             }
+            // Fall back to sending frame callbacks from the display timer,
+            // otherwise no frame callbacks would ever be sent.
+            ctx->betterFrameDone= false;
          }
       }
       else
       {
-         ERROR("unable to create finish frame event: %d\n", errno);
+         ERROR("unable to create finish frame event: %d, disabling betterFrameDone\n", errno);
          ctx->finishFrameSource= NULL;
+         // Fall back to sending frame callbacks from the display timer,
+         // otherwise no frame callbacks would ever be sent.
+         ctx->betterFrameDone= false;
       }
    }
    pthread_mutex_unlock( &ctx->mutex );
