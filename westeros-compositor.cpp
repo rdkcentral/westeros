@@ -527,6 +527,8 @@ typedef struct _WstContext
    bool betterInvalidate;
    bool betterFrameDone;
    bool frameDoneWatchdog;
+   long long frameDoneWatchdogLastLogMillis;
+   unsigned int frameDoneWatchdogSuppressedLogCount;
    long long lastFinishFrameMillis;
    bool betterBufferHandling;
    bool traceMonarch;
@@ -5301,16 +5303,15 @@ static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime )
    forever in eglSwapBuffers.  This sends any committed frame callback that has
    waited more than FRAME_DONE_WATCHDOG_MILLIS.  Logging of the callbacks it sends is rate
    limited to one message per FRAME_DONE_WATCHDOG_LOG_INTERVAL_MILLIS; the next message
-   reports how many were suppressed in between.  The limit is
+   reports how many were suppressed in between.  The rate limit state is kept per
+   context and accessed under ctx->mutex, since each context runs its own wayland
+   thread.  The limit is
    fixed rather than based on the frame period so a slow but working embedder never
    trips it.
    Runs on the wayland thread from wstCompositorDisplayTimeOut.
  */
 static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now )
 {
-   static long long lastLogMillis= 0;
-   static unsigned int suppressedLogCount= 0;
-
    pthread_mutex_lock( &ctx->mutex );
 
    long long limit= FRAME_DONE_WATCHDOG_MILLIS;
@@ -5337,7 +5338,8 @@ static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now )
             continue;
          }
 
-         if ( (lastLogMillis == 0) || (now - lastLogMillis >= FRAME_DONE_WATCHDOG_LOG_INTERVAL_MILLIS) )
+         if ( (ctx->frameDoneWatchdogLastLogMillis == 0) ||
+              (now - ctx->frameDoneWatchdogLastLogMillis >= FRAME_DONE_WATCHDOG_LOG_INTERVAL_MILLIS) )
          {
             int pid= 0;
             struct wl_client *client= wl_resource_get_client( fcb->resource );
@@ -5348,13 +5350,13 @@ static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now )
             WARNING("frame done watchdog: surface %d pid %d callback age %lld ms, %lld ms since last finish frame (%u suppressed)",
                     surface->surfaceId, pid, age,
                     (ctx->lastFinishFrameMillis ? now - ctx->lastFinishFrameMillis : -1LL),
-                    suppressedLogCount );
-            lastLogMillis= now;
-            suppressedLogCount= 0;
+                    ctx->frameDoneWatchdogSuppressedLogCount );
+            ctx->frameDoneWatchdogLastLogMillis= now;
+            ctx->frameDoneWatchdogSuppressedLogCount= 0;
          }
          else
          {
-            ++suppressedLogCount;
+            ++ctx->frameDoneWatchdogSuppressedLogCount;
          }
 
          TRACE_MONARCH("watchdog wl_callback_send_done\n");
