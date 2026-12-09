@@ -34,6 +34,7 @@
 #include "westeros-ut-em.h"
 
 #include "westeros-compositor.h"
+#include "wayland-client.h"
 
 #include "soc-tests.h"
 #include "test-egl.h"
@@ -78,6 +79,7 @@ static bool testCaseAPIAddModule( EMCTX *emctx );
 static bool testCaseAPIGetMasterEmbedded( EMCTX *emctx );
 static bool testCaseAPICreateVirtualEmbedded( EMCTX *emctx );
 static bool testCaseAPIVirtualEmbeddedBindClient( EMCTX *emctx );
+static bool testCaseFrameCallbackTeardown( EMCTX *emctx );
 
 TESTCASE genericTests[]=
 {
@@ -200,6 +202,10 @@ TESTCASE genericTests[]=
    { "testAPIVirtualEmbeddedBindClient",
      "Test compositor virtual embedded bind client API paths",
      testCaseAPIVirtualEmbeddedBindClient
+   },
+   { "testFrameCallbackTeardown",
+     "Test frame callback cleanup for callback-first and surface-first client teardown and normal frame completion",
+     testCaseFrameCallbackTeardown
    },
    { "testEssosAPIUseWayland",
      "Test Essos use wayland API paths",
@@ -3862,3 +3868,290 @@ exit:
    return testResult;
 }
 
+namespace FrameCallbackTests
+{
+
+typedef struct _FrameClient
+{
+   struct wl_display *display;
+   struct wl_registry *registry;
+   struct wl_compositor *compositor;
+} FrameClient;
+
+static void registryHandleGlobal(void *data,
+                                 struct wl_registry *registry, uint32_t id,
+                                 const char *interface, uint32_t version)
+{
+   FrameClient *client= (FrameClient*)data;
+
+   if ( !strcmp(interface, "wl_compositor") )
+   {
+      client->compositor= (struct wl_compositor*)wl_registry_bind(registry, id, &wl_compositor_interface, 1);
+   }
+}
+
+static void registryHandleGlobalRemove(void *data,
+                                       struct wl_registry *registry,
+                                       uint32_t name)
+{
+}
+
+static const struct wl_registry_listener registryListener=
+{
+   registryHandleGlobal,
+   registryHandleGlobalRemove
+};
+
+static void frameDone(void *data, struct wl_callback *callback, uint32_t time)
+{
+   int *doneCount= (int*)data;
+   ++(*doneCount);
+   wl_callback_destroy( callback );
+}
+
+static const struct wl_callback_listener frameListener=
+{
+   frameDone
+};
+
+static bool connectClient( EMCTX *emctx, const char *displayName, FrameClient *client )
+{
+   memset( client, 0, sizeof(FrameClient) );
+
+   client->display= wl_display_connect( displayName );
+   if ( !client->display )
+   {
+      EMERROR( "wl_display_connect failed" );
+      return false;
+   }
+
+   client->registry= wl_display_get_registry( client->display );
+   if ( !client->registry )
+   {
+      EMERROR( "wl_display_get_registry failed" );
+      return false;
+   }
+   wl_registry_add_listener( client->registry, &registryListener, client );
+   wl_display_roundtrip( client->display );
+
+   if ( !client->compositor )
+   {
+      EMERROR( "Failed to acquire wl_compositor" );
+      return false;
+   }
+
+   return true;
+}
+
+// Disconnect without destroying any proxies, so the compositor tears the
+// client down itself and destroys its objects in object-id order.
+static void abandonClient( FrameClient *client )
+{
+   if ( client->display )
+   {
+      wl_display_disconnect( client->display );
+      client->display= 0;
+   }
+}
+
+// The compositor must survive the teardown: a new client can connect and
+// complete a roundtrip.
+static bool compositorAlive( EMCTX *emctx, const char *displayName )
+{
+   FrameClient probe;
+   bool alive;
+
+   usleep( 50000 );
+
+   alive= connectClient( emctx, displayName, &probe );
+   if ( alive )
+   {
+      alive= (wl_display_roundtrip( probe.display ) >= 0);
+   }
+   if ( probe.compositor )
+   {
+      wl_compositor_destroy( probe.compositor );
+   }
+   if ( probe.registry )
+   {
+      wl_registry_destroy( probe.registry );
+   }
+   if ( probe.display )
+   {
+      wl_display_disconnect( probe.display );
+   }
+
+   if ( !alive )
+   {
+      EMERROR( "Compositor did not survive client teardown" );
+   }
+   return alive;
+}
+
+} // namespace FrameCallbackTests
+
+static bool testCaseFrameCallbackTeardown( EMCTX *emctx )
+{
+   using namespace FrameCallbackTests;
+
+   bool testResult= false;
+   bool result;
+   WstCompositor *wctx= 0;
+   const char *displayName= "test0";
+   FrameClient client;
+   struct wl_region *region;
+   struct wl_surface *surface;
+   struct wl_callback *callback;
+   int doneCount;
+
+   memset( &client, 0, sizeof(client) );
+
+   EMStart( emctx );
+
+   wctx= WstCompositorCreate();
+   if ( !wctx )
+   {
+      EMERROR( "WstCompositorCreate failed" );
+      goto exit;
+   }
+
+   result= WstCompositorSetDisplayName( wctx, displayName );
+   if ( result == false )
+   {
+      EMERROR( "WstCompositorSetDisplayName failed" );
+      goto exit;
+   }
+
+   result= WstCompositorSetRendererModule( wctx, "libwesteros_render_gl.so.0.0.0" );
+   if ( result == false )
+   {
+      EMERROR( "WstCompositorSetRendererModule failed" );
+      goto exit;
+   }
+
+   result= WstCompositorStart( wctx );
+   if ( result == false )
+   {
+      EMERROR( "WstCompositorStart failed" );
+      goto exit;
+   }
+
+   // Callback-first: give a frame callback a lower object id than its surface
+   // by reusing the id of a destroyed region. Client teardown then destroys
+   // the callback before the surface.
+   if ( !connectClient( emctx, displayName, &client ) )
+   {
+      goto exit;
+   }
+   region= wl_compositor_create_region( client.compositor );
+   surface= wl_compositor_create_surface( client.compositor );
+   if ( !region || !surface )
+   {
+      EMERROR( "Failed to create region and surface" );
+      goto exit;
+   }
+   wl_region_destroy( region );
+   wl_display_roundtrip( client.display );
+   callback= wl_surface_frame( surface );
+   if ( !callback )
+   {
+      EMERROR( "wl_surface_frame failed" );
+      goto exit;
+   }
+   if ( wl_proxy_get_id( (struct wl_proxy*)callback ) >= wl_proxy_get_id( (struct wl_proxy*)surface ) )
+   {
+      EMERROR( "Callback id %u not below surface id %u: cannot set up callback-first teardown",
+               wl_proxy_get_id( (struct wl_proxy*)callback ), wl_proxy_get_id( (struct wl_proxy*)surface ) );
+      goto exit;
+   }
+   wl_display_roundtrip( client.display );
+   abandonClient( &client );
+   if ( !compositorAlive( emctx, displayName ) )
+   {
+      goto exit;
+   }
+
+   // Surface-first: frame callbacks pending, with higher ids than their
+   // surface, when the client goes away.
+   if ( !connectClient( emctx, displayName, &client ) )
+   {
+      goto exit;
+   }
+   surface= wl_compositor_create_surface( client.compositor );
+   if ( !surface )
+   {
+      EMERROR( "Failed to create surface" );
+      goto exit;
+   }
+   for( int i= 0; i < 3; ++i )
+   {
+      if ( !wl_surface_frame( surface ) )
+      {
+         EMERROR( "wl_surface_frame failed" );
+         goto exit;
+      }
+   }
+   wl_display_roundtrip( client.display );
+   abandonClient( &client );
+   if ( !compositorAlive( emctx, displayName ) )
+   {
+      goto exit;
+   }
+
+   // Normal completion: each callback gets exactly one done event.
+   if ( !connectClient( emctx, displayName, &client ) )
+   {
+      goto exit;
+   }
+   surface= wl_compositor_create_surface( client.compositor );
+   if ( !surface )
+   {
+      EMERROR( "Failed to create surface" );
+      goto exit;
+   }
+   doneCount= 0;
+   for( int i= 0; i < 2; ++i )
+   {
+      callback= wl_surface_frame( surface );
+      if ( !callback )
+      {
+         EMERROR( "wl_surface_frame failed" );
+         goto exit;
+      }
+      wl_callback_add_listener( callback, &frameListener, &doneCount );
+   }
+   wl_surface_commit( surface );
+   for( int i= 0; (i < 30) && (doneCount < 2); ++i )
+   {
+      wl_display_roundtrip( client.display );
+      usleep( 17000 );
+   }
+   // Give any duplicate done events a chance to arrive.
+   usleep( 50000 );
+   wl_display_roundtrip( client.display );
+   if ( doneCount != 2 )
+   {
+      EMERROR( "Unexpected frame done count: expected(2) actual(%d)", doneCount );
+      goto exit;
+   }
+   wl_surface_destroy( surface );
+   wl_display_roundtrip( client.display );
+   abandonClient( &client );
+   if ( !compositorAlive( emctx, displayName ) )
+   {
+      goto exit;
+   }
+
+   testResult= true;
+
+exit:
+
+   abandonClient( &client );
+
+   if ( wctx )
+   {
+      WstCompositorDestroy( wctx );
+   }
+
+   return testResult;
+}
