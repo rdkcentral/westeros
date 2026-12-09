@@ -185,8 +185,9 @@ TEST_F(WesterosFrameCallbackL1Test, CallbackFirstDestruction_ClientTeardown)
 }
 
 // Callbacks with higher ids than their surface (the usual case) are still
-// pending when the surface is destroyed. The surface destroys them; each
-// must be destroyed once and not again by the rest of the teardown.
+// pending when the surface is destroyed. The surface sends done on each to
+// release any client thread throttled on it, then destroys them; each must
+// be destroyed once and not again by the rest of the teardown.
 TEST_F(WesterosFrameCallbackL1Test, SurfaceFirstDestruction_ClientTeardown)
 {
     struct wl_resource *surfaceResource = createSurface(2);
@@ -213,10 +214,11 @@ TEST_F(WesterosFrameCallbackL1Test, SurfaceFirstDestruction_ClientTeardown)
     EXPECT_EQ(0, mockResourceInvalidDestroyCount());
     EXPECT_EQ(0, mockResourceLiveCountForClient(client));
     EXPECT_TRUE(ctx->surfaceInfoMap.empty());
-    EXPECT_EQ(0, mockCallbackSendDoneCount());
+    EXPECT_EQ(3, mockCallbackSendDoneCount());
 }
 
 // Destroying a surface explicitly (wl_surface.destroy) with callbacks pending.
+// Each pending callback gets done before it is destroyed.
 TEST_F(WesterosFrameCallbackL1Test, SurfaceFirstDestruction_ExplicitSurfaceDestroy)
 {
     struct wl_resource *surfaceResource = createSurface(2);
@@ -236,10 +238,13 @@ TEST_F(WesterosFrameCallbackL1Test, SurfaceFirstDestruction_ExplicitSurfaceDestr
     }
     EXPECT_EQ(2, mockResourceDestructorCalls(&wl_callback_interface));
     EXPECT_EQ(0, mockResourceInvalidDestroyCount());
+    EXPECT_EQ(2, mockCallbackSendDoneCount());
 
+    // Teardown finds no callbacks left and sends no further done events.
     mockClientDestroyResourcesInIdOrder(client);
     EXPECT_EQ(2, mockResourceDestructorCalls(&wl_callback_interface));
     EXPECT_EQ(0, mockResourceInvalidDestroyCount());
+    EXPECT_EQ(2, mockCallbackSendDoneCount());
 }
 
 // Normal frame completion: every pending callback gets done once, is
