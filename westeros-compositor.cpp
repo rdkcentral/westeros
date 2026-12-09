@@ -306,6 +306,8 @@ typedef struct _WstSurfaceFrameCallback
 {
    struct wl_resource *resource;
    struct wl_list link;
+   bool committed;              // set when the owning surface is committed
+   long long commitTimeMillis;  // time of that commit, used by the frame done watchdog
 } WstSurfaceFrameCallback;
 
 typedef struct _WstSurface
@@ -524,6 +526,8 @@ typedef struct _WstContext
    bool betterBufferSync;
    bool betterInvalidate;
    bool betterFrameDone;
+   bool frameDoneWatchdog;
+   long long lastFinishFrameMillis;
    bool betterBufferHandling;
    bool traceMonarch;
    bool traceMonarchCheck;
@@ -579,6 +583,7 @@ static void wstCompositorProcessEvents( WstCompositor *wctx );
 static void wstContextProcessEvents( WstContext *ctx );
 static void wstCompositorComposeFrame( WstContext *ctx, uint32_t frameTime );
 static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime );
+static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now );
 static void wstContextInvokeDispatchCB( WstContext *ctx );
 static void wstContextInvokeInvalidateCB( WstContext *ctx );
 static void wstContextInvokeHidePointerCB( WstContext *ctx, bool hidePointer );
@@ -1114,6 +1119,17 @@ void WstCheckRuntimeControls(WstContext *ctx)
          ctx->betterFrameDone= true;
       }
 
+      // Safety net for betterFrameDone: send committed frame callbacks that the
+      // embedder has not composed within a few frame periods.
+      if ( stat("/opt/westerosFrameDoneWatchdogDisabled", &fileinfo) == 0 )
+      {
+         ctx->frameDoneWatchdog= false;
+      }
+      else
+      {
+         ctx->frameDoneWatchdog= true;
+      }
+
       if ( stat("/opt/westerosBetterBufferHandlingEnabled", &fileinfo) == 0 )
       {
          ctx->betterBufferHandling= true;
@@ -1142,6 +1158,7 @@ void WstCheckRuntimeControls(WstContext *ctx)
       ctx->betterBufferSync= false;
       ctx->betterInvalidate= false;
       ctx->betterFrameDone= false;
+      ctx->frameDoneWatchdog= false;
       ctx->betterBufferHandling= false;
    }
 
@@ -1159,6 +1176,7 @@ void WstCheckRuntimeControls(WstContext *ctx)
    INFO("%s betterBufferSync=%d\n", __func__, ctx->betterBufferSync);
    INFO("%s betterInvalidate=%d\n", __func__, ctx->betterInvalidate);
    INFO("%s betterFrameDone=%d\n", __func__, ctx->betterFrameDone);
+   INFO("%s frameDoneWatchdog=%d\n", __func__, ctx->frameDoneWatchdog);
    INFO("%s betterBufferHandling=%d\n", __func__, ctx->betterBufferHandling);
 }
 
@@ -4390,18 +4408,24 @@ static void* wstCompositorThread( void *arg )
 
          if ( !ctx->finishFrameSource )
          {
-            ERROR("unable to create finish frame source\n");
+            ERROR("unable to create finish frame source, disabling betterFrameDone\n");
             if ( ctx->finishFrameFd >= 0 )
             {
                close( ctx->finishFrameFd );
                ctx->finishFrameFd= -1;
             }
+            // Fall back to sending frame callbacks from the display timer,
+            // otherwise no frame callbacks would ever be sent.
+            ctx->betterFrameDone= false;
          }
       }
       else
       {
-         ERROR("unable to create finish frame event: %d\n", errno);
+         ERROR("unable to create finish frame event: %d, disabling betterFrameDone\n", errno);
          ctx->finishFrameSource= NULL;
+         // Fall back to sending frame callbacks from the display timer,
+         // otherwise no frame callbacks would ever be sent.
+         ctx->betterFrameDone= false;
       }
    }
    pthread_mutex_unlock( &ctx->mutex );
@@ -5193,6 +5217,12 @@ static int wstCompositorDisplayTimeOut( void *data )
    }
 
    now= wstGetCurrentTimeMillis();
+
+   if ( ctx->betterFrameDone && ctx->frameDoneWatchdog )
+   {
+      wstCompositorFrameDoneWatchdog( ctx, now );
+   }
+
    int framePeriodMillis;
    pthread_mutex_lock(&ctx->mutex);
    framePeriodMillis = ctx->framePeriodMillis;
@@ -5224,6 +5254,8 @@ static int wstCompositorFinishFrame( int fd, uint32_t mask, void *data )
    if ( ctx )
    {
       pthread_mutex_lock( &ctx->mutex );
+      // Keep the full 64-bit time; frameTime is truncated to 32 bits for the protocol.
+      ctx->lastFinishFrameMillis= wstGetCurrentTimeMillis();
       if (ctx->betterFrameDone)
       {
          wstCompositorSendFrameDone( ctx, frameTime );
@@ -5257,6 +5289,82 @@ static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime )
          wl_resource_destroy( fcb->resource );
       }
    }
+}
+
+#define FRAME_DONE_WATCHDOG_MILLIS (1000)
+#define FRAME_DONE_WATCHDOG_LOG_INTERVAL_MILLIS (1000)
+
+/* wstCompositorFrameDoneWatchdog
+   With betterFrameDone, frame callbacks are only sent after the embedder calls
+   WstCompositorComposeEmbedded.  If the embedder stops composing (for example while
+   a client is being torn down) a client throttled on frame callbacks can block
+   forever in eglSwapBuffers.  This sends any committed frame callback that has
+   waited more than FRAME_DONE_WATCHDOG_MILLIS.  Logging of the callbacks it sends is rate
+   limited to one message per FRAME_DONE_WATCHDOG_LOG_INTERVAL_MILLIS; the next message
+   reports how many were suppressed in between.  The limit is
+   fixed rather than based on the frame period so a slow but working embedder never
+   trips it.
+   Runs on the wayland thread from wstCompositorDisplayTimeOut.
+ */
+static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now )
+{
+   static long long lastLogMillis= 0;
+   static unsigned int suppressedLogCount= 0;
+
+   pthread_mutex_lock( &ctx->mutex );
+
+   long long limit= FRAME_DONE_WATCHDOG_MILLIS;
+
+   for ( std::vector<WstSurface*>::iterator it= ctx->surfaces.begin();
+         it != ctx->surfaces.end();
+         ++it )
+   {
+      WstSurface *surface= (*it);
+      WstSurfaceFrameCallback *fcb, *next;
+
+      wl_list_for_each_safe( fcb, next, &surface->frameCallbackList, link )
+      {
+         long long age;
+
+         if ( !fcb->committed )
+         {
+            continue;
+         }
+
+         age= now - fcb->commitTimeMillis;
+         if ( age <= limit )
+         {
+            continue;
+         }
+
+         if ( (lastLogMillis == 0) || (now - lastLogMillis >= FRAME_DONE_WATCHDOG_LOG_INTERVAL_MILLIS) )
+         {
+            int pid= 0;
+            struct wl_client *client= wl_resource_get_client( fcb->resource );
+            if ( client )
+            {
+               wl_client_get_credentials( client, &pid, NULL, NULL );
+            }
+            WARNING("frame done watchdog: surface %d pid %d callback age %lld ms, %lld ms since last finish frame (%u suppressed)",
+                    surface->surfaceId, pid, age,
+                    (ctx->lastFinishFrameMillis ? now - ctx->lastFinishFrameMillis : -1LL),
+                    suppressedLogCount );
+            lastLogMillis= now;
+            suppressedLogCount= 0;
+         }
+         else
+         {
+            ++suppressedLogCount;
+         }
+
+         TRACE_MONARCH("watchdog wl_callback_send_done\n");
+         wl_callback_send_done( fcb->resource, (uint32_t)now );
+         // wstFrameCallbackDestroy unlinks and frees fcb
+         wl_resource_destroy( fcb->resource );
+      }
+   }
+
+   pthread_mutex_unlock( &ctx->mutex );
 }
 
 static void wstCompositorScheduleRepaint( WstContext *ctx )
@@ -6345,12 +6453,22 @@ static void wstSurfaceDestroy( WstSurface *surface )
       }
    }
    
-   // Cleanup any pending frame callbacks for this surface
-   while( !wl_list_empty( &surface->frameCallbackList ) )
+   // Cleanup any pending frame callbacks for this surface.  Send done before
+   // destroying each callback so a client thread throttled on it (e.g. blocked in
+   // eglSwapBuffers while another thread destroys the surface) is released; a
+   // bare delete_id does not wake it.  If the client itself is being destroyed the
+   // event is just discarded with its connection.
+   if ( !wl_list_empty( &surface->frameCallbackList ) )
    {
-      fcb= wl_container_of( surface->frameCallbackList.next, fcb, link);
-      // wstFrameCallbackDestroy unlinks and frees fcb
-      wl_resource_destroy(fcb->resource);
+      uint32_t frameTime= (uint32_t)wstGetCurrentTimeMillis();
+      while( !wl_list_empty( &surface->frameCallbackList ) )
+      {
+         fcb= wl_container_of( surface->frameCallbackList.next, fcb, link);
+         TRACE_MONARCH("surface destroy wl_callback_send_done\n");
+         wl_callback_send_done( fcb->resource, frameTime );
+         // wstFrameCallbackDestroy unlinks and frees fcb
+         wl_resource_destroy(fcb->resource);
+      }
    }
 
    assert(surface->resource == NULL);
@@ -6835,7 +6953,9 @@ static void wstISurfaceFrame(struct wl_client *client,
       wl_resource_post_no_memory(resource);
       return;
    }
-   
+   fcb->committed= false;
+   fcb->commitTimeMillis= 0;
+
    fcb->resource= wl_resource_create( client, &wl_callback_interface, 1, callback );
    if ( !fcb->resource )
    {
@@ -7213,6 +7333,22 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
    }
 
    ++surface->commitCount;
+
+   if ( ctx->frameDoneWatchdog )
+   {
+      // Stamp frame callbacks requested since the last commit so the
+      // watchdog can tell how long they have been waiting to be composed.
+      WstSurfaceFrameCallback *fcb;
+      long long now= wstGetCurrentTimeMillis();
+      wl_list_for_each( fcb, &surface->frameCallbackList, link )
+      {
+         if ( !fcb->committed )
+         {
+            fcb->committed= true;
+            fcb->commitTimeMillis= now;
+         }
+      }
+   }
 
    wstCompositorScheduleRepaint( ctx );
 
