@@ -98,7 +98,6 @@ if(GTest_FOUND OR GTEST_FOUND)
     # Westeros Nested L1 tests
     add_executable(test_westeros_nested_l1
         ${WESTEROS_MAIN_TEST_DIR}/westeros_nested_test.cpp
-        ${WESTEROS_MAIN_SRC_ROOT}/westeros-nested.cpp
         ${WESTEROS_MAIN_SRC_ROOT}/westeros-compositor.cpp
         ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
         ${WESTEROS_MAIN_MOCK_DIR}/wayland-server-mock.cpp
@@ -225,6 +224,41 @@ if(GTest_FOUND OR GTEST_FOUND)
         TIMEOUT 300
         LABELS "L1;WesterosMain;Component"
     )
+
+    function(add_renderer_shm_l1 backend)
+        set(target test_westeros_renderer_${backend}_l1)
+        add_executable(${target} ${WESTEROS_MAIN_TEST_DIR}/westeros_renderer_shm_test.cpp)
+        target_include_directories(${target} PRIVATE
+            ${WESTEROS_MAIN_SRC_ROOT}
+            ${WESTEROS_MAIN_MOCK_DIR}
+            ${WAYLAND_INCLUDE_DIRS}
+            ${EGL_INCLUDE_DIRS}
+            ${GLES_INCLUDE_DIRS}
+        )
+        target_link_directories(${target} PRIVATE ${GLES_LIBRARY_DIRS})
+        target_link_libraries(${target} PRIVATE
+            GTest::gtest GTest::gtest_main ${GLES_LIBRARIES} ${CMAKE_DL_LIBS}
+        )
+        target_compile_definitions(${target} PRIVATE UNIT_TEST WESTEROS_HAVE_WAYLAND_EGL)
+        if(backend STREQUAL "embedded")
+            target_compile_definitions(${target} PRIVATE TEST_RENDERER_EMBEDDED)
+        endif()
+        target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections -Wno-error)
+        target_link_options(${target} PRIVATE -Wl,--gc-sections)
+        string(TOUPPER "${backend}" backend_upper)
+        add_test(NAME WesterosRenderer${backend_upper}L1Tests COMMAND ${target})
+        set_tests_properties(WesterosRenderer${backend_upper}L1Tests PROPERTIES
+            TIMEOUT 300
+            LABELS "L1;WesterosMain;Renderer"
+        )
+    endfunction()
+
+    if(UNIX AND NOT APPLE AND EGL_FOUND AND GLES_FOUND AND WAYLAND_FOUND)
+        add_renderer_shm_l1(gl)
+        add_renderer_shm_l1(embedded)
+    else()
+        message(STATUS "    Renderer L1 tests skipped: Unix EGL/GLES/Wayland EGL dependencies are unavailable")
+    endif()
 
     message(STATUS "    ✓ Westeros Frame Callback L1 tests configured")
 endif()
