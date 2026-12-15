@@ -480,6 +480,8 @@ typedef struct _WstContext
    struct wl_event_source *displayTimer;
    struct wl_event_source *finishFrameSource;
    int finishFrameFd;
+   struct wl_event_source *invalidateSource;
+   int invalidateFd;
 
    #if defined (WESTEROS_HAVE_WAYLAND_EGL)
    EGLDisplay eglDisplay;
@@ -588,6 +590,7 @@ static void wstContextInvokeInvalidateCB( WstContext *ctx );
 static void wstContextInvokeHidePointerCB( WstContext *ctx, bool hidePointer );
 static int wstCompositorDisplayTimeOut( void *data );
 static int wstCompositorFinishFrame( int fd, uint32_t mask, void *data );
+static int wstCompositorInvalidate( int fd, uint32_t mask, void *data );
 static void WstCompositorFinishFrame( WstCompositor *wctx );
 static void wstCompositorScheduleRepaint( WstContext *ctx );
 static void wstCompositorReleaseDetachedBuffers( WstContext *ctx );
@@ -1212,6 +1215,7 @@ WstCompositor* WstCompositorCreate()
          ctx->frameRate= DEFAULT_FRAME_RATE;
          ctx->framePeriodMillis= (1000/ctx->frameRate);
          ctx->finishFrameFd= -1;
+         ctx->invalidateFd= -1;
 
          ctx->nestedWidth= DEFAULT_NESTED_WIDTH;
          ctx->nestedHeight= DEFAULT_NESTED_HEIGHT;
@@ -4428,6 +4432,34 @@ static void* wstCompositorThread( void *arg )
          ctx->betterFrameDone= false;
       }
    }
+   if ( ctx->betterInvalidate )
+   {
+      ctx->invalidateFd= eventfd( 0, EFD_CLOEXEC | EFD_NONBLOCK );
+      if ( ctx->invalidateFd >= 0 )
+      {
+         ctx->invalidateSource= wl_event_loop_add_fd( loop, ctx->invalidateFd,
+            WL_EVENT_READABLE, wstCompositorInvalidate, ctx );
+      }
+      if ( !ctx->invalidateSource )
+      {
+         ERROR("unable to create invalidate source: %d, disabling betterInvalidate\n", errno);
+         if ( ctx->invalidateFd >= 0 )
+         {
+            close( ctx->invalidateFd );
+            ctx->invalidateFd= -1;
+         }
+         // Fall back to invalidating from the display timer
+         ctx->betterInvalidate= false;
+      }
+      else if ( ctx->needRepaint )
+      {
+         uint64_t wake= 1;
+         if ( write( ctx->invalidateFd, &wake, sizeof(wake) ) < 0 && errno != EAGAIN )
+         {
+            ERROR("invalidate write err %d\n", errno);
+         }
+      }
+   }
    pthread_mutex_unlock( &ctx->mutex );
 
    for ( std::vector<WstModule*>::iterator it= ctx->modules.begin();
@@ -4553,6 +4585,26 @@ exit:
       if ( finishFrameFd >= 0 )
       {
          close( finishFrameFd );
+      }
+   }
+   {
+      struct wl_event_source *invalidateSource;
+      int invalidateFd;
+
+      pthread_mutex_lock( &ctx->mutex );
+      invalidateSource= ctx->invalidateSource;
+      invalidateFd= ctx->invalidateFd;
+      ctx->invalidateSource= NULL;
+      ctx->invalidateFd= -1;
+      pthread_mutex_unlock( &ctx->mutex );
+
+      if ( invalidateSource )
+      {
+         wl_event_source_remove( invalidateSource );
+      }
+      if ( invalidateFd >= 0 )
+      {
+         close( invalidateFd );
       }
    }
    TRACE_MONARCH("wstCompositorThread exit\n");
@@ -5367,12 +5419,42 @@ static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now )
    pthread_mutex_unlock( &ctx->mutex );
 }
 
+static int wstCompositorInvalidate( int fd, uint32_t mask, void *data )
+{
+   WstContext *ctx= (WstContext*)data;
+   uint64_t wakeCount;
+
+   if ( read( fd, &wakeCount, sizeof(wakeCount) ) < 0 && errno != EAGAIN )
+   {
+      ERROR("wstCompositorInvalidate read err %d\n", errno);
+      return -1;
+   }
+
+   if ( ctx )
+   {
+      TRACE_MONARCH("invalidate");
+      wstContextInvokeInvalidateCB( ctx );
+   }
+   return 0;
+}
+
 static void wstCompositorScheduleRepaint( WstContext *ctx )
 {
    if ( ctx->betterInvalidate )
    {
+      // Callers hold ctx->mutex. Calling the embedder's invalidate callback
+      // here can deadlock against its render thread, which takes ctx->mutex in
+      // WstCompositorComposeEmbedded, so wake the wayland loop to call it
+      // without the lock held.
       ctx->needRepaint= true;
-      wstContextInvokeInvalidateCB( ctx );
+      if ( ctx->invalidateFd >= 0 )
+      {
+         uint64_t wake= 1;
+         if ( write( ctx->invalidateFd, &wake, sizeof(wake) ) < 0 && errno != EAGAIN )
+         {
+            ERROR("wstCompositorScheduleRepaint invalidate write err %d\n", errno);
+         }
+      }
       return;
    }
 
