@@ -19,18 +19,19 @@
 /*
  * Westeros invalidate callback L1 tests.
  *
- * With betterInvalidate, a repaint request (surface commit, InvalidateScene)
- * must not call the embedder's invalidate callback while ctx->mutex is held:
- * the embedder's render thread takes ctx->mutex in WstCompositorComposeEmbedded,
- * so a callback that takes an embedder lock could deadlock the compositor.
- * The request wakes the wayland loop instead, which calls the callback with
- * ctx->mutex released.
+ * The embedder's invalidate callback must never be called while ctx->mutex is
+ * held: the embedder's render thread takes ctx->mutex in
+ * WstCompositorComposeEmbedded, so a callback that takes an embedder lock
+ * could deadlock the compositor.
+ *
+ * With betterInvalidate, a surface commit calls the callback itself, as soon
+ * as it releases ctx->mutex. Other repaint requests are delivered by the
+ * display timer.
  *
  * The compositor's handlers are static, so this file includes
  * westeros-compositor.cpp directly and is built as its own executable.
  */
 #include <gtest/gtest.h>
-#include <poll.h>
 #include <thread>
 
 #include "westeros-compositor.cpp"
@@ -44,6 +45,7 @@ struct InvalidateState
     WstContext *ctx= nullptr;
     int calls= 0;
     int callsWithLockHeld= 0;
+    std::thread::id lastThread;
 };
 
 // ctx->mutex is recursive, so check from another thread whether it is held.
@@ -69,16 +71,11 @@ void invalidateCallback( WstCompositor *wctx, void *userData )
     (void)wctx;
     InvalidateState *state= (InvalidateState*)userData;
     ++state->calls;
+    state->lastThread= std::this_thread::get_id();
     if ( mutexHeldByAnotherThread( &state->ctx->mutex ) )
     {
         ++state->callsWithLockHeld;
     }
-}
-
-bool fdReadable( int fd )
-{
-    struct pollfd pfd= { fd, POLLIN, 0 };
-    return poll( &pfd, 1, 0 ) == 1 && (pfd.revents & POLLIN);
 }
 
 } // namespace
@@ -110,22 +107,15 @@ protected:
         ASSERT_NE(nullptr, compositorResource);
         wl_resource_set_implementation(compositorResource, &compositor_interface, ctx, nullptr);
 
-        // State the compositor thread sets up when betterInvalidate is on.
         state.ctx = ctx;
         ASSERT_TRUE(WstCompositorSetInvalidateCallback(wctx, invalidateCallback, &state));
         ctx->betterInvalidate = true;
         ctx->needRepaint = false;
-        ctx->invalidateFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        ASSERT_GE(ctx->invalidateFd, 0);
+        ctx->invalidatePending = false;
     }
 
     void TearDown() override
     {
-        if (ctx && ctx->invalidateFd >= 0)
-        {
-            close(ctx->invalidateFd);
-            ctx->invalidateFd = -1;
-        }
         if (client)
         {
             mockClientDestroyResourcesInIdOrder(client);
@@ -147,10 +137,10 @@ protected:
         }
     }
 
-    // What the wayland loop does when the invalidate eventfd is readable.
-    void runInvalidateSource()
+    // One tick of the display timer, as the wayland loop runs it.
+    void runDisplayTimer()
     {
-        ASSERT_EQ(0, wstCompositorInvalidate(ctx->invalidateFd, WL_EVENT_READABLE, ctx));
+        ASSERT_EQ(0, wstCompositorDisplayTimeOut(ctx));
     }
 
     struct wl_resource* createSurface( uint32_t id )
@@ -175,79 +165,111 @@ protected:
     InvalidateState state;
 };
 
-// WstCompositorInvalidateScene holds ctx->mutex while scheduling a repaint:
-// the callback must run later, from the wayland loop, without the lock.
-TEST_F(WesterosInvalidateL1Test, InvalidateSceneDefersCallbackUntilLockReleased)
-{
-    WstCompositorInvalidateScene(wctx);
-
-    EXPECT_EQ(0, state.calls);
-    EXPECT_TRUE(ctx->needRepaint);
-    EXPECT_TRUE(fdReadable(ctx->invalidateFd));
-
-    runInvalidateSource();
-
-    EXPECT_EQ(1, state.calls);
-    EXPECT_EQ(0, state.callsWithLockHeld);
-    EXPECT_FALSE(fdReadable(ctx->invalidateFd));
-}
-
-// A surface commit, the most frequent repaint request, behaves the same way.
-TEST_F(WesterosInvalidateL1Test, SurfaceCommitDefersCallbackUntilLockReleased)
+// A surface commit calls the callback before returning, without the lock, so
+// the embedder can start composing at once.
+TEST_F(WesterosInvalidateL1Test, SurfaceCommitCallsCallbackWithoutLock)
 {
     struct wl_resource *surfaceResource = createSurface(2);
     ASSERT_NE(nullptr, surfaceResource);
 
     wstISurfaceCommit(client, surfaceResource);
 
-    EXPECT_EQ(0, state.calls);
-    EXPECT_TRUE(fdReadable(ctx->invalidateFd));
+    EXPECT_EQ(1, state.calls);
+    EXPECT_EQ(0, state.callsWithLockHeld);
+    EXPECT_TRUE(ctx->needRepaint);
+    EXPECT_FALSE(ctx->invalidatePending);
+}
 
-    runInvalidateSource();
+// The display timer does not repeat a callback a commit already made.
+TEST_F(WesterosInvalidateL1Test, DisplayTimerDoesNotRepeatCommitCallback)
+{
+    struct wl_resource *surfaceResource = createSurface(2);
+    ASSERT_NE(nullptr, surfaceResource);
+
+    wstISurfaceCommit(client, surfaceResource);
+    runDisplayTimer();
+
+    EXPECT_EQ(1, state.calls);
+    EXPECT_FALSE(ctx->needRepaint);
+}
+
+// WstCompositorInvalidateScene holds ctx->mutex while scheduling a repaint:
+// the display timer calls the callback, without the lock.
+TEST_F(WesterosInvalidateL1Test, InvalidateSceneDeliveredByDisplayTimer)
+{
+    WstCompositorInvalidateScene(wctx);
+
+    EXPECT_EQ(0, state.calls);
+    EXPECT_TRUE(ctx->invalidatePending);
+
+    runDisplayTimer();
 
     EXPECT_EQ(1, state.calls);
     EXPECT_EQ(0, state.callsWithLockHeld);
+    EXPECT_FALSE(ctx->invalidatePending);
 }
 
-// Several requests before the loop runs result in a single callback.
+// Several requests before the display timer runs result in a single callback.
 TEST_F(WesterosInvalidateL1Test, RepeatedRequestsCoalesce)
 {
     WstCompositorInvalidateScene(wctx);
     WstCompositorInvalidateScene(wctx);
     WstCompositorInvalidateScene(wctx);
 
-    runInvalidateSource();
+    runDisplayTimer();
+    runDisplayTimer();
 
     EXPECT_EQ(1, state.calls);
     EXPECT_EQ(0, state.callsWithLockHeld);
-    EXPECT_FALSE(fdReadable(ctx->invalidateFd));
 }
 
-// A request from another thread (as the embedder may do) while the wayland
-// loop is idle is picked up by the loop.
+// A commit delivers a request still pending from elsewhere, once.
+TEST_F(WesterosInvalidateL1Test, CommitDeliversPendingRequest)
+{
+    struct wl_resource *surfaceResource = createSurface(2);
+    ASSERT_NE(nullptr, surfaceResource);
+
+    WstCompositorInvalidateScene(wctx);
+    wstISurfaceCommit(client, surfaceResource);
+    runDisplayTimer();
+
+    EXPECT_EQ(1, state.calls);
+    EXPECT_EQ(0, state.callsWithLockHeld);
+}
+
+// A request from the embedder's thread does not call the callback on that
+// thread; the wayland thread does.
 TEST_F(WesterosInvalidateL1Test, RequestFromAnotherThread)
 {
     std::thread embedder([&]() { WstCompositorInvalidateScene(wctx); });
     embedder.join();
 
     EXPECT_EQ(0, state.calls);
-    EXPECT_TRUE(fdReadable(ctx->invalidateFd));
 
-    runInvalidateSource();
+    runDisplayTimer();
 
     EXPECT_EQ(1, state.calls);
     EXPECT_EQ(0, state.callsWithLockHeld);
+    EXPECT_EQ(std::this_thread::get_id(), state.lastThread);
 }
 
-// Without betterInvalidate the display timer calls the callback after
-// composing, as before; scheduling a repaint does not call it.
+// Without betterInvalidate a commit does not call the callback; the display
+// timer calls it after composing, as before.
 TEST_F(WesterosInvalidateL1Test, TimerPathUnchangedWithoutBetterInvalidate)
 {
     ctx->betterInvalidate = false;
+    struct wl_resource *surfaceResource = createSurface(2);
+    ASSERT_NE(nullptr, surfaceResource);
 
+    wstISurfaceCommit(client, surfaceResource);
     WstCompositorInvalidateScene(wctx);
 
     EXPECT_EQ(0, state.calls);
     EXPECT_TRUE(ctx->needRepaint);
-    EXPECT_FALSE(fdReadable(ctx->invalidateFd));
+    EXPECT_FALSE(ctx->invalidatePending);
+
+    runDisplayTimer();
+
+    EXPECT_EQ(1, state.calls);
+    EXPECT_EQ(0, state.callsWithLockHeld);
 }
