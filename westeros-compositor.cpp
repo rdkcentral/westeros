@@ -481,8 +481,6 @@ typedef struct _WstContext
    struct wl_event_source *displayTimer;
    struct wl_event_source *finishFrameSource;
    int finishFrameFd;
-   struct wl_event_source *invalidateSource;
-   int invalidateFd;
 
    #if defined (WESTEROS_HAVE_WAYLAND_EGL)
    EGLDisplay eglDisplay;
@@ -505,6 +503,7 @@ typedef struct _WstContext
    std::map<struct wl_resource*, WstSurfaceInfo*> surfaceInfoMap;
 
    bool needRepaint;
+   bool invalidatePending;
    bool allowImmediateRepaint;
    bool outputSizeChanged;
    
@@ -590,10 +589,10 @@ static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime );
 static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now );
 static void wstContextInvokeDispatchCB( WstContext *ctx );
 static void wstContextInvokeInvalidateCB( WstContext *ctx );
+static void wstContextInvokePendingInvalidateCB( WstContext *ctx );
 static void wstContextInvokeHidePointerCB( WstContext *ctx, bool hidePointer );
 static int wstCompositorDisplayTimeOut( void *data );
 static int wstCompositorFinishFrame( int fd, uint32_t mask, void *data );
-static int wstCompositorInvalidate( int fd, uint32_t mask, void *data );
 static void WstCompositorFinishFrame( WstCompositor *wctx );
 static void wstCompositorScheduleRepaint( WstContext *ctx );
 static void wstCompositorReleaseDetachedBuffers( WstContext *ctx );
@@ -1218,7 +1217,6 @@ WstCompositor* WstCompositorCreate()
          ctx->frameRate= DEFAULT_FRAME_RATE;
          ctx->framePeriodMillis= (1000/ctx->frameRate);
          ctx->finishFrameFd= -1;
-         ctx->invalidateFd= -1;
 
          ctx->nestedWidth= DEFAULT_NESTED_WIDTH;
          ctx->nestedHeight= DEFAULT_NESTED_HEIGHT;
@@ -4434,34 +4432,6 @@ static void* wstCompositorThread( void *arg )
          ctx->betterFrameDone= false;
       }
    }
-   if ( ctx->betterInvalidate )
-   {
-      ctx->invalidateFd= eventfd( 0, EFD_CLOEXEC | EFD_NONBLOCK );
-      if ( ctx->invalidateFd >= 0 )
-      {
-         ctx->invalidateSource= wl_event_loop_add_fd( loop, ctx->invalidateFd,
-            WL_EVENT_READABLE, wstCompositorInvalidate, ctx );
-      }
-      if ( !ctx->invalidateSource )
-      {
-         ERROR("unable to create invalidate source: %d, disabling betterInvalidate\n", errno);
-         if ( ctx->invalidateFd >= 0 )
-         {
-            close( ctx->invalidateFd );
-            ctx->invalidateFd= -1;
-         }
-         // Fall back to invalidating from the display timer
-         ctx->betterInvalidate= false;
-      }
-      else if ( ctx->needRepaint )
-      {
-         uint64_t wake= 1;
-         if ( write( ctx->invalidateFd, &wake, sizeof(wake) ) < 0 && errno != EAGAIN )
-         {
-            ERROR("invalidate write err %d\n", errno);
-         }
-      }
-   }
    pthread_mutex_unlock( &ctx->mutex );
 
    for ( std::vector<WstModule*>::iterator it= ctx->modules.begin();
@@ -4587,26 +4557,6 @@ exit:
       if ( finishFrameFd >= 0 )
       {
          close( finishFrameFd );
-      }
-   }
-   {
-      struct wl_event_source *invalidateSource;
-      int invalidateFd;
-
-      pthread_mutex_lock( &ctx->mutex );
-      invalidateSource= ctx->invalidateSource;
-      invalidateFd= ctx->invalidateFd;
-      ctx->invalidateSource= NULL;
-      ctx->invalidateFd= -1;
-      pthread_mutex_unlock( &ctx->mutex );
-
-      if ( invalidateSource )
-      {
-         wl_event_source_remove( invalidateSource );
-      }
-      if ( invalidateFd >= 0 )
-      {
-         close( invalidateFd );
       }
    }
    TRACE_MONARCH("wstCompositorThread exit\n");
@@ -5222,6 +5172,23 @@ static void wstContextInvokeInvalidateCB( WstContext *ctx )
    }
 }
 
+// With betterInvalidate, call the invalidate callback for a repaint request
+// that is still pending.  Must be called without ctx->mutex held.
+static void wstContextInvokePendingInvalidateCB( WstContext *ctx )
+{
+   bool invalidate;
+
+   pthread_mutex_lock( &ctx->mutex );
+   invalidate= ctx->invalidatePending;
+   ctx->invalidatePending= false;
+   pthread_mutex_unlock( &ctx->mutex );
+
+   if ( invalidate )
+   {
+      wstContextInvokeInvalidateCB( ctx );
+   }
+}
+
 static void wstContextInvokeHidePointerCB( WstContext *ctx, bool hidePointer )
 {
    WstCompositor *wctx;
@@ -5268,6 +5235,13 @@ static int wstCompositorDisplayTimeOut( void *data )
    else
    {
       ctx->allowImmediateRepaint= true;
+   }
+
+   if ( ctx->betterInvalidate )
+   {
+      // Repaint requests not made by a surface commit, which calls the
+      // callback itself, are delivered here.
+      wstContextInvokePendingInvalidateCB( ctx );
    }
 
    now= wstGetCurrentTimeMillis();
@@ -5421,42 +5395,16 @@ static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now )
    pthread_mutex_unlock( &ctx->mutex );
 }
 
-static int wstCompositorInvalidate( int fd, uint32_t mask, void *data )
-{
-   WstContext *ctx= (WstContext*)data;
-   uint64_t wakeCount;
-
-   if ( read( fd, &wakeCount, sizeof(wakeCount) ) < 0 && errno != EAGAIN )
-   {
-      ERROR("wstCompositorInvalidate read err %d\n", errno);
-      return -1;
-   }
-
-   if ( ctx )
-   {
-      TRACE_MONARCH("invalidate");
-      wstContextInvokeInvalidateCB( ctx );
-   }
-   return 0;
-}
-
 static void wstCompositorScheduleRepaint( WstContext *ctx )
 {
    if ( ctx->betterInvalidate )
    {
-      // Callers hold ctx->mutex. Calling the embedder's invalidate callback
-      // here can deadlock against its render thread, which takes ctx->mutex in
-      // WstCompositorComposeEmbedded, so wake the wayland loop to call it
-      // without the lock held.
+      // Callers hold ctx->mutex, and the embedder's render thread takes
+      // ctx->mutex in WstCompositorComposeEmbedded, so the invalidate callback
+      // must not be called from here.  wstISurfaceCommit calls it as soon as it
+      // releases ctx->mutex; other requests are delivered by the display timer.
       ctx->needRepaint= true;
-      if ( ctx->invalidateFd >= 0 )
-      {
-         uint64_t wake= 1;
-         if ( write( ctx->invalidateFd, &wake, sizeof(wake) ) < 0 && errno != EAGAIN )
-         {
-            ERROR("wstCompositorScheduleRepaint invalidate write err %d\n", errno);
-         }
-      }
+      ctx->invalidatePending= true;
       return;
    }
 
@@ -7091,6 +7039,7 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
    WstSurface *surface= (WstSurface*)wl_resource_get_user_data(resource);
    WstContext *ctx= surface->compositor->ctx;
    struct wl_resource *committedBufferResource;
+   bool invalidate;
 
    pthread_mutex_lock( &ctx->mutex );
 
@@ -7436,7 +7385,17 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
 
    wstCompositorScheduleRepaint( ctx );
 
+   invalidate= ctx->invalidatePending;
+   ctx->invalidatePending= false;
+
    pthread_mutex_unlock( &ctx->mutex );
+
+   if ( invalidate )
+   {
+      // With betterInvalidate, tell the embedder now, without ctx->mutex held,
+      // so it can start composing the new buffer.
+      wstContextInvokeInvalidateCB( ctx );
+   }
 }
 
 static void wstISurfaceSetBufferTransform(struct wl_client *client,
