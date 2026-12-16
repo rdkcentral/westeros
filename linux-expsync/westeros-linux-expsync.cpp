@@ -24,6 +24,21 @@
 
 #include "westeros-linux-expsync.h"
 
+/*
+ * Under UNIT_TEST this file is normally built on its own against stub
+ * WstContext / WstSurface types (L1/linux-explicit-sync).  westeros-compositor.cpp
+ * #includes it and defines WST_LEXPSYNC_IN_COMPOSITOR first, so there it uses
+ * the compositor's own types, in tests as in production.
+ */
+#if defined(UNIT_TEST) && !defined(WST_LEXPSYNC_IN_COMPOSITOR)
+#define WST_LEXPSYNC_STANDALONE_TEST
+#endif
+
+#ifdef WST_LEXPSYNC_STANDALONE_TEST
+#include "wayland-stubs.h"
+#include "linux-explicit-synchronization-unstable-v1-server-protocol.h"
+#include "sync-file-stubs.h"
+#else
 #include "wayland-server.h"
 
 #include <linux/ioctl.h>
@@ -31,6 +46,25 @@
 #include <linux/sync_file.h>
 #include <sys/ioctl.h>
 #include "linux-explicit-synchronization-unstable-v1-server-protocol.h"
+#endif
+
+#ifdef WST_LEXPSYNC_STANDALONE_TEST
+typedef struct _WstContext {
+   struct wl_display *display;
+   void *lexpsync;
+   int initialized;
+} WstContext;
+
+typedef struct _WstSurface {
+   struct wl_resource *resource;
+   struct wl_resource *syncRes;
+   WstExplicitSync createdBufferSync;
+   WstExplicitSync attachedBufferSync;
+   WstExplicitSync detachedBufferSync;
+   int surfaceId;
+   int destroyed;
+} WstSurface;
+#endif
 
 struct wl_lexpsync
 {
@@ -38,7 +72,24 @@ struct wl_lexpsync
    struct wl_global *wl_lexpsync_global;
 };
 
-static bool wstLExpSyncFileIsValid(int fd)
+#ifdef WST_LEXPSYNC_STANDALONE_TEST
+#define WST_L_EXPSYNC_TESTABLE extern
+
+// Standalone tests have no renderer, so nothing can hold an imported buffer_release.
+static void wstSurfaceDropImportedRelease( WstSurface *surface, WstExplicitSyncBufferRelease *bufferRelease )
+{
+   (void)surface;
+   (void)bufferRelease;
+}
+#else
+#define WST_L_EXPSYNC_TESTABLE static
+
+// Provided by westeros-compositor.cpp: withdraws bufferRelease from the renderer
+// if the renderer still holds it.
+static void wstSurfaceDropImportedRelease( WstSurface *surface, WstExplicitSyncBufferRelease *bufferRelease );
+#endif
+
+WST_L_EXPSYNC_TESTABLE bool wstLExpSyncFileIsValid(int fd)
 {
    bool result;
    struct sync_file_info fInfo= { { 0 } };
@@ -76,6 +127,11 @@ static void wstLExpSyncBufferRelease(struct wl_resource *resource)
     */
    if (surface)
    {
+      /*
+       * The renderer may still hold this buffer_release and write its render
+       * fence into it from the render thread: withdraw it before it is freed.
+       */
+      wstSurfaceDropImportedRelease(surface, bufferRelease);
       if (surface->createdBufferSync.bufferRelease == bufferRelease)  surface->createdBufferSync.bufferRelease= NULL;
       if (surface->attachedBufferSync.bufferRelease == bufferRelease) surface->attachedBufferSync.bufferRelease= NULL;
       if (surface->detachedBufferSync.bufferRelease == bufferRelease) surface->detachedBufferSync.bufferRelease= NULL;

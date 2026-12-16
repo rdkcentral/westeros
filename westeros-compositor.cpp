@@ -356,6 +356,12 @@ typedef struct _WstSurface
    WstExplicitSync createdBufferSync; /* from create to attach */
    WstExplicitSync attachedBufferSync; /* from attach to commit */
    WstExplicitSync detachedBufferSync; /* from commit to the next commit */
+   /* Copy of the sync last handed to the renderer with WstRendererSurfaceImportSync.
+      The renderer keeps its own copy of the buffer_release pointer and writes its
+      render fence into it on the embedder's render thread, so that copy must be
+      withdrawn before the buffer_release is freed or its acquire fence closed.
+      Accessed with ctx->mutex held. */
+   WstExplicitSync importedSync;
    #endif
 
 } WstSurface;
@@ -568,6 +574,9 @@ typedef struct _WstCompositor
 } WstCompositor;
 
 #ifdef ENABLE_LEXPSYNCPROTOCOL
+// Tell westeros-linux-expsync.cpp it is part of the compositor and so uses the
+// compositor's WstContext / WstSurface, even in UNIT_TEST builds.
+#define WST_LEXPSYNC_IN_COMPOSITOR
 #include "linux-expsync/westeros-linux-expsync.cpp"
 #endif
 
@@ -836,7 +845,10 @@ static void wstDefaultNestedVpcVideoXformChange( void *userData,
 static void wstSetDefaultNestedListener( WstContext *ctx );
 #ifdef ENABLE_LEXPSYNCPROTOCOL
 static void wstInvalidateImportedSync( WstContext *ctx );
+static void wstSurfaceImportSync( WstSurface *surface, WstExplicitSync *sync );
+static void wstSurfaceFireRelease( WstSurface *surface, WstExplicitSync *sync );
 #endif
+static void wstSurfaceReleaseDetachedBuffer( WstContext *ctx, WstSurface *surface );
 static bool wstSeatInit( WstContext *ctx );
 static void wstSeatItemTerm( WstCompositor *wctx );
 static void wstSeatTerm( WstContext *ctx );
@@ -5429,17 +5441,22 @@ static void wstCompositorReleaseDetachedBuffers( WstContext *ctx )
          it != ctx->surfaces.end();
          ++it )
    {
-      WstSurface *surface= (*it);
-      if ( surface->detachedBufferResource )
-      {
-         TRACE_MONARCH("wstCompositorReleaseDetachedBuffers res=%p", surface->detachedBufferResource);
-         #ifdef ENABLE_LEXPSYNCPROTOCOL
-         WstLExpSyncFireRelease(&surface->detachedBufferSync);
-         #endif
-         wl_list_remove(&surface->detachedBufferDestroyListener.link);
-         wl_buffer_send_release( surface->detachedBufferResource );
-         surface->detachedBufferResource= 0;
-      }
+      wstSurfaceReleaseDetachedBuffer( ctx, (*it) );
+   }
+}
+
+// Must be called with ctx->mutex held
+static void wstSurfaceReleaseDetachedBuffer( WstContext *ctx, WstSurface *surface )
+{
+   if ( surface->detachedBufferResource )
+   {
+      TRACE_MONARCH("wstCompositorReleaseDetachedBuffers res=%p", surface->detachedBufferResource);
+      #ifdef ENABLE_LEXPSYNCPROTOCOL
+      wstSurfaceFireRelease( surface, &surface->detachedBufferSync );
+      #endif
+      wl_list_remove(&surface->detachedBufferDestroyListener.link);
+      wl_buffer_send_release( surface->detachedBufferResource );
+      surface->detachedBufferResource= 0;
    }
 }
 
@@ -6283,9 +6300,13 @@ static WstSurface* wstSurfaceCreate( WstCompositor *wctx)
          wstSurfaceInsertSurface( ctx, surface );
       }
       #ifdef ENABLE_LEXPSYNCPROTOCOL
-      WstLExpSyncClear(&surface->createdBufferSync);
-      WstLExpSyncClear(&surface->attachedBufferSync);
-      WstLExpSyncClear(&surface->detachedBufferSync);
+      if ( surface )
+      {
+         WstLExpSyncClear(&surface->createdBufferSync);
+         WstLExpSyncClear(&surface->attachedBufferSync);
+         WstLExpSyncClear(&surface->detachedBufferSync);
+         WstLExpSyncClear(&surface->importedSync);
+      }
       #endif
    }
    
@@ -6309,7 +6330,7 @@ static void wstSurfaceDestroy( WstSurface *surface )
 
    #ifdef ENABLE_LEXPSYNCPROTOCOL
    // Invalidate buffer sync sent to gl-render
-   WstRendererSurfaceImportSync( surface->renderer, surface->surface, NULL);
+   wstSurfaceImportSync( surface, NULL );
    if( surface->createdBufferSync.bufferRelease )
    {
        // get_release, yet attach and commit
@@ -6326,7 +6347,7 @@ static void wstSurfaceDestroy( WstSurface *surface )
       if ( surface->detachedBufferResource )
       {
          #ifdef ENABLE_LEXPSYNCPROTOCOL
-         WstLExpSyncFireRelease(&surface->detachedBufferSync);
+         wstSurfaceFireRelease( surface, &surface->detachedBufferSync );
          #endif
          wl_list_remove(&surface->detachedBufferDestroyListener.link);
          wstCompositorSendBufferRelease( ctx, surface->detachedBufferResource );
@@ -6334,7 +6355,7 @@ static void wstSurfaceDestroy( WstSurface *surface )
       if ( surface->attachedBufferResource )
       {
          #ifdef ENABLE_LEXPSYNCPROTOCOL
-         WstLExpSyncFireRelease(&surface->attachedBufferSync);
+         wstSurfaceFireRelease( surface, &surface->attachedBufferSync );
          #endif
          wl_list_remove(&surface->attachedBufferDestroyListener.link);
          wstCompositorSendBufferRelease( ctx, surface->attachedBufferResource );
@@ -6892,7 +6913,7 @@ static void wstISurfaceAttach(struct wl_client *client,
 
          #ifdef ENABLE_LEXPSYNCPROTOCOL
          //Its unclear if we should fire expsync since the previous attached buffer was never committed
-         WstLExpSyncFireRelease(&surface->attachedBufferSync);
+         wstSurfaceFireRelease( surface, &surface->attachedBufferSync );
          #endif
          wl_list_remove(&surface->attachedBufferDestroyListener.link);
          wstCompositorSendBufferRelease( ctx, surface->attachedBufferResource );
@@ -6906,7 +6927,7 @@ static void wstISurfaceAttach(struct wl_client *client,
          if ( surface->detachedBufferResource )
          {
             #ifdef ENABLE_LEXPSYNCPROTOCOL
-            WstLExpSyncFireRelease(&surface->detachedBufferSync);
+            wstSurfaceFireRelease( surface, &surface->detachedBufferSync );
             #endif
             wl_list_remove(&surface->detachedBufferDestroyListener.link);
             wstCompositorSendBufferRelease( ctx, surface->detachedBufferResource );
@@ -7227,11 +7248,11 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
          // set acquire_fence_fd, reset render_fence_fd for fenced_release event
          if (surface->attachedBufferSync.bufferRelease != NULL || surface->attachedBufferSync.acquireFenceFd != -1)
          {
-            WstRendererSurfaceImportSync( surface->renderer, surface->surface, &surface->attachedBufferSync);
+            wstSurfaceImportSync( surface, &surface->attachedBufferSync );
          }
          else
          {
-            WstRendererSurfaceImportSync( surface->renderer, surface->surface, NULL);
+            wstSurfaceImportSync( surface, NULL );
          }
          #endif
          WstRendererSurfaceCommit( surface->renderer, surface->surface, surface->attachedBufferResource );
@@ -7274,7 +7295,7 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
             {
                TRACE_MONARCH("wstISurfaceCommit releasing detachedBufferResource=%p\n", surface->detachedBufferResource);
                #ifdef ENABLE_LEXPSYNCPROTOCOL
-               WstLExpSyncFireRelease(&surface->detachedBufferSync);
+               wstSurfaceFireRelease( surface, &surface->detachedBufferSync );
                #endif
                wl_list_remove(&surface->detachedBufferDestroyListener.link);
                wstCompositorSendBufferRelease( ctx, surface->detachedBufferResource );
@@ -7340,7 +7361,18 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
                                               );
          }
       }
-      wstCompositorReleaseDetachedBuffers( ctx );
+      if ( ctx->betterBufferHandling )
+      {
+         // With betterBufferHandling a surface's detached buffer is the one it is
+         // still showing, so only this surface, whose content was just removed,
+         // is done with its buffer.  Every other surface releases its detached
+         // buffer on its own next commit.
+         wstSurfaceReleaseDetachedBuffer( ctx, surface );
+      }
+      else
+      {
+         wstCompositorReleaseDetachedBuffers( ctx );
+      }
    }
 
    if ( surface->vpcSurface && surface->vpcSurface->pathTransitionPending )
@@ -8969,7 +9001,89 @@ static void wstInvalidateImportedSync( WstContext *ctx )
    {
       WstSurface *surface= (*it);
       // Invalidate buffer sync sent to render preventing further update
-      WstRendererSurfaceImportSync( surface->renderer, surface->surface, NULL);
+      wstSurfaceImportSync( surface, NULL );
+   }
+}
+
+/* wstSurfaceImportSync
+   Hand a surface's buffer sync to the renderer, or withdraw it with NULL, and
+   remember what the renderer now holds.  The renderer keeps a copy of the
+   buffer_release pointer: the embedded renderer writes its render fence into
+   it, and waits on the acquire fence, from the embedder's render thread.
+   Must be called with ctx->mutex held.
+ */
+static void wstSurfaceImportSync( WstSurface *surface, WstExplicitSync *sync )
+{
+   if ( surface->renderer && surface->surface )
+   {
+      WstRendererSurfaceImportSync( surface->renderer, surface->surface, sync );
+   }
+   if ( sync && surface->renderer && surface->surface )
+   {
+      surface->importedSync= *sync;
+   }
+   else
+   {
+      WstLExpSyncClear( &surface->importedSync );
+   }
+}
+
+static bool wstSurfaceSyncIsImported( WstSurface *surface, WstExplicitSync *sync )
+{
+   if ( (sync->bufferRelease != NULL) &&
+        (sync->bufferRelease == surface->importedSync.bufferRelease) )
+   {
+      return true;
+   }
+   if ( (sync->acquireFenceFd >= 0) &&
+        (sync->acquireFenceFd == surface->importedSync.acquireFenceFd) )
+   {
+      return true;
+   }
+   return false;
+}
+
+/* wstSurfaceFireRelease
+   Fire a buffer sync's release.  That destroys its buffer_release, which frees
+   it, and closes its acquire fence.  If the renderer still holds this sync it
+   is withdrawn first, otherwise the render thread's next compose would write
+   its render fence fd into freed memory and dup a closed acquire fence.
+   This happens with betterBufferHandling, where the sync of the buffer a
+   surface is showing moves to detachedBufferSync as soon as it is committed.
+   Must be called with ctx->mutex held.
+ */
+static void wstSurfaceFireRelease( WstSurface *surface, WstExplicitSync *sync )
+{
+   if ( wstSurfaceSyncIsImported( surface, sync ) )
+   {
+      wstSurfaceImportSync( surface, NULL );
+   }
+   WstLExpSyncFireRelease( sync );
+}
+
+/* wstSurfaceDropImportedRelease
+   Called by westeros-linux-expsync.cpp just before it frees a buffer_release
+   whose surface still exists.  Covers buffer_releases destroyed by libwayland
+   rather than by the compositor, as when wl_client_destroy destroys a
+   buffer_release with a lower object id before its wl_surface.  That path does
+   not hold ctx->mutex, so take it here; it is recursive, so the compositor's
+   own paths, which do hold it, are fine too.
+ */
+static void wstSurfaceDropImportedRelease( WstSurface *surface, WstExplicitSyncBufferRelease *bufferRelease )
+{
+   WstContext *ctx= ( surface->compositor ? surface->compositor->ctx : 0 );
+
+   if ( ctx )
+   {
+      pthread_mutex_lock( &ctx->mutex );
+   }
+   if ( bufferRelease && (surface->importedSync.bufferRelease == bufferRelease) )
+   {
+      wstSurfaceImportSync( surface, NULL );
+   }
+   if ( ctx )
+   {
+      pthread_mutex_unlock( &ctx->mutex );
    }
 }
 #endif
