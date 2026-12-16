@@ -1120,18 +1120,22 @@ void WstCheckRuntimeControls(WstContext *ctx)
       }
       else
       {
-         ctx->betterFrameDone= true;
+         ctx->betterFrameDone= false;
       }
 
       // Safety net for betterFrameDone: send committed frame callbacks that the
       // embedder has not composed within a few frame periods.
-      if ( stat("/opt/westerosFrameDoneWatchdogDisabled", &fileinfo) == 0 )
+      if ( stat("/opt/westerosFrameDoneWatchdogEnabled", &fileinfo) == 0 )
+      {
+         ctx->frameDoneWatchdog= true;
+      }
+      else if ( stat("/opt/westerosFrameDoneWatchdogDisabled", &fileinfo) == 0 )
       {
          ctx->frameDoneWatchdog= false;
       }
       else
       {
-         ctx->frameDoneWatchdog= true;
+         ctx->frameDoneWatchdog= ctx->betterFrameDone;
       }
 
       if ( stat("/opt/westerosBetterBufferHandlingEnabled", &fileinfo) == 0 )
