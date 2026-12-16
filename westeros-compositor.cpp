@@ -503,6 +503,7 @@ typedef struct _WstContext
    std::map<struct wl_resource*, WstSurfaceInfo*> surfaceInfoMap;
 
    bool needRepaint;
+   bool invalidatePending;
    bool allowImmediateRepaint;
    bool outputSizeChanged;
    
@@ -588,6 +589,7 @@ static void wstCompositorSendFrameDone( WstContext *ctx, uint32_t frameTime );
 static void wstCompositorFrameDoneWatchdog( WstContext *ctx, long long now );
 static void wstContextInvokeDispatchCB( WstContext *ctx );
 static void wstContextInvokeInvalidateCB( WstContext *ctx );
+static void wstContextInvokePendingInvalidateCB( WstContext *ctx );
 static void wstContextInvokeHidePointerCB( WstContext *ctx, bool hidePointer );
 static int wstCompositorDisplayTimeOut( void *data );
 static int wstCompositorFinishFrame( int fd, uint32_t mask, void *data );
@@ -5170,6 +5172,23 @@ static void wstContextInvokeInvalidateCB( WstContext *ctx )
    }
 }
 
+// With betterInvalidate, call the invalidate callback for a repaint request
+// that is still pending.  Must be called without ctx->mutex held.
+static void wstContextInvokePendingInvalidateCB( WstContext *ctx )
+{
+   bool invalidate;
+
+   pthread_mutex_lock( &ctx->mutex );
+   invalidate= ctx->invalidatePending;
+   ctx->invalidatePending= false;
+   pthread_mutex_unlock( &ctx->mutex );
+
+   if ( invalidate )
+   {
+      wstContextInvokeInvalidateCB( ctx );
+   }
+}
+
 static void wstContextInvokeHidePointerCB( WstContext *ctx, bool hidePointer )
 {
    WstCompositor *wctx;
@@ -5216,6 +5235,13 @@ static int wstCompositorDisplayTimeOut( void *data )
    else
    {
       ctx->allowImmediateRepaint= true;
+   }
+
+   if ( ctx->betterInvalidate )
+   {
+      // Repaint requests not made by a surface commit, which calls the
+      // callback itself, are delivered here.
+      wstContextInvokePendingInvalidateCB( ctx );
    }
 
    now= wstGetCurrentTimeMillis();
@@ -5373,8 +5399,12 @@ static void wstCompositorScheduleRepaint( WstContext *ctx )
 {
    if ( ctx->betterInvalidate )
    {
+      // Callers hold ctx->mutex, and the embedder's render thread takes
+      // ctx->mutex in WstCompositorComposeEmbedded, so the invalidate callback
+      // must not be called from here.  wstISurfaceCommit calls it as soon as it
+      // releases ctx->mutex; other requests are delivered by the display timer.
       ctx->needRepaint= true;
-      wstContextInvokeInvalidateCB( ctx );
+      ctx->invalidatePending= true;
       return;
    }
 
@@ -7009,6 +7039,7 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
    WstSurface *surface= (WstSurface*)wl_resource_get_user_data(resource);
    WstContext *ctx= surface->compositor->ctx;
    struct wl_resource *committedBufferResource;
+   bool invalidate;
 
    pthread_mutex_lock( &ctx->mutex );
 
@@ -7354,7 +7385,17 @@ static void wstISurfaceCommit(struct wl_client *client, struct wl_resource *reso
 
    wstCompositorScheduleRepaint( ctx );
 
+   invalidate= ctx->invalidatePending;
+   ctx->invalidatePending= false;
+
    pthread_mutex_unlock( &ctx->mutex );
+
+   if ( invalidate )
+   {
+      // With betterInvalidate, tell the embedder now, without ctx->mutex held,
+      // so it can start composing the new buffer.
+      wstContextInvokeInvalidateCB( ctx );
+   }
 }
 
 static void wstISurfaceSetBufferTransform(struct wl_client *client,
