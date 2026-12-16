@@ -1211,7 +1211,7 @@ WstCompositor* WstCompositorCreate()
       g_activeLevel= level;
    }
 
-   INFO( "westeros version " WESTEROS_VERSION_STRING );
+   INFO( "westeros version 545e5f6d " WESTEROS_VERSION_STRING );
    
    wctx= (WstCompositor*)calloc( 1, sizeof(WstCompositor) );
    if ( wctx )
