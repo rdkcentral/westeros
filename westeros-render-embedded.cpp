@@ -22,6 +22,7 @@
 #include <assert.h>
 #include <dlfcn.h>
 #include <sys/time.h>
+#include <poll.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -376,6 +377,8 @@ static void wstRendererProcessDeadTextures( WstRendererEMB *renderer );
 #define DEPTH_SIZE (0)
 
 #ifdef ENABLE_LEXPSYNCPROTOCOL
+#define WST_ACQUIRE_FENCE_TIMEOUT_MS (100)
+
 static EGLSyncKHR wstCreateRenderSync(WstRendererEMB *rendererEMB)
 {
    EGLSyncKHR sync;
@@ -428,7 +431,9 @@ static int wstCreateFenceFd(WstRendererEMB *rendererEMB, EGLSyncKHR sync)
    return fd;
 }
 
-static void wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence_fd)
+// Returns false only if the acquire fence is still unsignaled after WST_ACQUIRE_FENCE_TIMEOUT_MS,
+// in which case the caller must skip rendering this surface for this frame.
+static bool wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence_fd)
 {
    EGLSyncKHR sync;
    EGLint waitRC;
@@ -437,19 +442,33 @@ static void wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence
 
    if (!rendererEMB->haveNativeFenceSync)
    {
-      return;
+      return true;
    }
 
    if (fence_fd == -1)
    {
       printf("Invalid fence fd\n");
-      return;
+      return true;
    }
+
+   struct pollfd pfd= { fence_fd, POLLIN, 0 };
+   int pollRC= poll( &pfd, 1, WST_ACQUIRE_FENCE_TIMEOUT_MS );
+   if ( pollRC == 0 )
+   {
+      printf("Acquire fence not signaled after %dms, skipping surface\n", WST_ACQUIRE_FENCE_TIMEOUT_MS);
+      return false;
+   }
+   if ( (pollRC > 0) && (pfd.revents & POLLNVAL) )
+   {
+      printf("Acquire fence fd %d is no longer valid, ignoring it\n", fence_fd);
+      return true;
+   }
+
    attribs[1]= dup(fence_fd);
    if (attribs[1] == -1)
    {
       printf("Failed to dup acquire fence\n");
-      return;
+      return true;
    }
 
    sync= rendererEMB->eglCreateSync(rendererEMB->eglDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
@@ -457,7 +476,7 @@ static void wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence
    {
       printf("Failed to create EGLSyncKHR object\n");
       close(attribs[1]);
-      return;
+      return true;
    }
 
    waitRC= rendererEMB->eglWaitSync(rendererEMB->eglDisplay, sync, 0);
@@ -472,6 +491,7 @@ static void wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence
    {
       printf("Failed to destroy on EGLSyncKHR object\n");
    }
+   return true;
 }
 #endif
 
@@ -2241,13 +2261,19 @@ static void wstRendererUpdateScene( WstRenderer *renderer )
         )
       {
          #ifdef ENABLE_LEXPSYNCPROTOCOL
+         bool fenceReady= true;
          if (surface->bufferSync.acquireFenceFd != -1)
          {
-            wstEnsureSurfaceBufferIsReady(rendererEMB, surface->bufferSync.acquireFenceFd);
+            fenceReady= wstEnsureSurfaceBufferIsReady(rendererEMB, surface->bufferSync.acquireFenceFd);
+            surface->bufferSync.acquireFenceFd= -1;
          }
          if (surface->bufferSync.bufferRelease != NULL)
          {
             isFenced = true;
+         }
+         if ( !fenceReady )
+         {
+            continue;
          }
          #endif
          wstRendererEMBRenderSurface( rendererEMB, surface );
