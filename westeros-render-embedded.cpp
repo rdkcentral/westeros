@@ -22,6 +22,7 @@
 #include <assert.h>
 #include <dlfcn.h>
 #include <sys/time.h>
+#include <poll.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -376,6 +377,8 @@ static void wstRendererProcessDeadTextures( WstRendererEMB *renderer );
 #define DEPTH_SIZE (0)
 
 #ifdef ENABLE_LEXPSYNCPROTOCOL
+#define WST_ACQUIRE_FENCE_TIMEOUT_MS (25)
+
 static EGLSyncKHR wstCreateRenderSync(WstRendererEMB *rendererEMB)
 {
    EGLSyncKHR sync;
@@ -445,6 +448,22 @@ static void wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence
       printf("Invalid fence fd\n");
       return;
    }
+
+   // eglCreateSync() blocks inside the GPU driver with no timeout while the caller holds the
+   // compositor mutex.  Check the fence first so an unsignaled fence (timeout) or an fd that is
+   // no longer open (POLLNVAL) never reaches the driver.  The surface is still rendered.
+   struct pollfd pfd= { fence_fd, POLLIN, 0 };
+   int pollRC= poll( &pfd, 1, WST_ACQUIRE_FENCE_TIMEOUT_MS );
+   if ( pollRC <= 0 )
+   {
+      // Timeout or poll failure: readiness is unknown, so never hand the fence to the driver
+      return;
+   }
+   if ( pfd.revents & POLLNVAL )
+   {
+      return;
+   }
+
    attribs[1]= dup(fence_fd);
    if (attribs[1] == -1)
    {
