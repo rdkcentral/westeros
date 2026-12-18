@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.5.1
+- Date: 18 December 2026
+- Tag/Revision: 2.1.5.1
+- Highlights:
+  - Fix crash caused by double free of surface frame callback.
+  - Update version string to only include hotfix when it is non-zero
+  - Potential fix for pull request finding 'Removing public version macros breaks existing consumers'
+  - L1 frame callback test
+  - RDKEMW-30006 : Westeros updated to ensure frame callbacks are always sent
+  - RDKEMW-30006 : Update frame callback L1 tests for done on surface destroy
+  - RDKEMW-30006 : Make frame done watchdog log rate limit per context
+  - RDKEMW-30486 : Do not call embedder invalidate callback under ctx->mutex
+  - Fire invalidate callback outside mutex lock to prevent any deadlock
+  - Disable betterFrameDone optimization.
+  - prevent explicity sync use after free occurance
+  - Fix rare crash when using explicit sync on broadcom.
+  - RDKEMW-30585: added 25ms poll before importing acquire fence
+  - Skip importing acquire fence fds that are not valid sync files
+
 ## 2.1.5
 - Date: 17 November 2026
 - Tag/Revision: 2.1.5
