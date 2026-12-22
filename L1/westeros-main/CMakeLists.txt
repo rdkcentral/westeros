@@ -46,8 +46,8 @@ if(GTest_FOUND OR GTEST_FOUND)
         ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
-        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
     )
     
@@ -115,8 +115,8 @@ if(GTest_FOUND OR GTEST_FOUND)
         ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
-        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
     )
     
@@ -184,8 +184,8 @@ if(GTest_FOUND OR GTEST_FOUND)
         ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
-        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
     )
 
@@ -249,8 +249,8 @@ if(GTest_FOUND OR GTEST_FOUND)
         ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
         ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
-        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
         ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
     )
 
@@ -298,72 +298,80 @@ if(GTest_FOUND OR GTEST_FOUND)
     # included into westeros-compositor.cpp. The explicit-sync protocol mocks
     # come from the linux-explicit-sync suite; that directory is listed last so
     # every other header still resolves as in the other targets.
-    set(WESTEROS_EXPSYNC_MOCK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../linux-explicit-sync/tests/mocks")
+    set(WESTEROS_EXPSYNC_RELEASE_TEST
+        "${WESTEROS_MAIN_TEST_DIR}/westeros_expsync_release_test.cpp")
+    if(EXISTS "${WESTEROS_EXPSYNC_RELEASE_TEST}")
+        set(WESTEROS_EXPSYNC_MOCK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../linux-explicit-sync/tests/mocks")
 
-    add_executable(test_westeros_expsync_release_l1
-        ${WESTEROS_MAIN_TEST_DIR}/westeros_expsync_release_test.cpp
-        ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
-        ${WESTEROS_MAIN_SRC_ROOT}/westeros-nested.cpp
-        ${WESTEROS_MAIN_MOCK_DIR}/wayland-server-mock.cpp
-        ${WESTEROS_MAIN_MOCK_DIR}/wayland-client-mock.cpp
-        ${WESTEROS_MAIN_MOCK_DIR}/simpleshell-mock.cpp
-        ${WESTEROS_MAIN_MOCK_DIR}/egl-mock.cpp
-        ${WESTEROS_MAIN_MOCK_DIR}/xkbcommon-mock.cpp
-        ${WESTEROS_MAIN_MOCK_DIR}/gstreamer-mock.cpp
-        ${WESTEROS_EXPSYNC_MOCK_DIR}/linux-explicit-synchronization-protocol.c
-    )
+        add_executable(test_westeros_expsync_release_l1
+            ${WESTEROS_EXPSYNC_RELEASE_TEST}
+            ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
+            ${WESTEROS_MAIN_SRC_ROOT}/westeros-nested.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/wayland-server-mock.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/wayland-client-mock.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/simpleshell-mock.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/egl-mock.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/xkbcommon-mock.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/gstreamer-mock.cpp
+            ${WESTEROS_EXPSYNC_MOCK_DIR}/linux-explicit-synchronization-protocol.c
+        )
 
-    target_include_directories(test_westeros_expsync_release_l1 PRIVATE
-        ${WESTEROS_MAIN_SRC_ROOT}  # For source files
-        ${WESTEROS_MAIN_SRC_ROOT}/simpleshell  # For simpleshell headers
-        ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
-        ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
-        ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
-        ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
-        ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
-        ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
-        ${WESTEROS_EXPSYNC_MOCK_DIR}  # For the explicit-sync protocol mock header
-    )
+        target_include_directories(test_westeros_expsync_release_l1 PRIVATE
+            ${WESTEROS_MAIN_SRC_ROOT}  # For source files
+            ${WESTEROS_MAIN_SRC_ROOT}/simpleshell  # For simpleshell headers
+            ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer  # For simplebuffer headers
+            ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf  # For linux-dmabuf headers
+            ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync  # For linux-expsync headers
+            ${WESTEROS_MAIN_MOCK_DIR}  # For mock headers
+            ${WESTEROS_MAIN_SRC_ROOT}/protocol  # For protocol headers
+            ${CMAKE_SOURCE_DIR}/common/include  # For common test utilities
+            ${WESTEROS_EXPSYNC_MOCK_DIR}  # For the explicit-sync protocol mock header
+        )
 
-    target_link_libraries(test_westeros_expsync_release_l1
-        westeros-test-common
-        GTest::gtest
-        GTest::gtest_main
-        GTest::gmock
-        ${CMAKE_DL_LIBS}
-        pthread
-    )
+        target_link_libraries(test_westeros_expsync_release_l1
+            westeros-test-common
+            GTest::gtest
+            GTest::gtest_main
+            GTest::gmock
+            ${CMAKE_DL_LIBS}
+            pthread
+        )
 
-    target_compile_definitions(test_westeros_expsync_release_l1 PRIVATE
-        UNIT_TEST
-        ENABLE_LEXPSYNCPROTOCOL  # As on device
-        USE_XDG_STABLE  # Use XDG stable protocol version
-        WESTEROS_HAVE_WAYLAND_EGL  # Enable Wayland EGL support
-    )
+        target_compile_definitions(test_westeros_expsync_release_l1 PRIVATE
+            UNIT_TEST
+            ENABLE_LEXPSYNCPROTOCOL  # As on device
+            USE_XDG_STABLE  # Use XDG stable protocol version
+            WESTEROS_HAVE_WAYLAND_EGL  # Enable Wayland EGL support
+        )
 
-    target_compile_options(test_westeros_expsync_release_l1 PRIVATE
-        -Wno-error
-        -Wno-c++20-extensions
-        -Wno-unused-function
-        -Wno-unused-parameter
-        -Wno-unused-variable
-        -Wno-missing-field-initializers
-        -Wno-format
-        -Wno-type-limits
-    )
+        target_compile_options(test_westeros_expsync_release_l1 PRIVATE
+            -Wno-error
+            -Wno-c++20-extensions
+            -Wno-unused-function
+            -Wno-unused-parameter
+            -Wno-unused-variable
+            -Wno-missing-field-initializers
+            -Wno-format
+            -Wno-type-limits
+        )
 
-    if(ENABLE_COVERAGE)
-        target_compile_options(test_westeros_expsync_release_l1 PRIVATE --coverage -fprofile-arcs -ftest-coverage)
-        target_link_options(test_westeros_expsync_release_l1 PRIVATE --coverage)
+        if(ENABLE_COVERAGE)
+            target_compile_options(test_westeros_expsync_release_l1 PRIVATE --coverage -fprofile-arcs -ftest-coverage)
+            target_link_options(test_westeros_expsync_release_l1 PRIVATE --coverage)
+        endif()
+
+        add_test(NAME WesterosExpSyncReleaseL1Tests COMMAND test_westeros_expsync_release_l1)
+        set_tests_properties(WesterosExpSyncReleaseL1Tests PROPERTIES
+            TIMEOUT 300
+            LABELS "L1;WesterosMain;Component"
+        )
+
+        message(STATUS "    ✓ Westeros explicit-sync release L1 tests configured")
+    else()
+        message(WARNING
+            "Skipping Westeros explicit-sync release L1 tests: "
+            "${WESTEROS_EXPSYNC_RELEASE_TEST} was not found")
     endif()
-
-    add_test(NAME WesterosExpSyncReleaseL1Tests COMMAND test_westeros_expsync_release_l1)
-    set_tests_properties(WesterosExpSyncReleaseL1Tests PROPERTIES
-        TIMEOUT 300
-        LABELS "L1;WesterosMain;Component"
-    )
-
-    message(STATUS "    ✓ Westeros explicit-sync release L1 tests configured")
 endif()
 
 message(STATUS "    ✓ Westeros Main test suite configured")
