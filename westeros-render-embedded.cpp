@@ -22,6 +22,11 @@
 #include <assert.h>
 #include <dlfcn.h>
 #include <sys/time.h>
+#ifdef ENABLE_LEXPSYNCPROTOCOL
+#include <sys/ioctl.h>
+#include <linux/types.h>
+#include <linux/sync_file.h>
+#endif
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -445,10 +450,23 @@ static void wstEnsureSurfaceBufferIsReady(WstRendererEMB *rendererEMB, int fence
       printf("Invalid fence fd\n");
       return;
    }
+
+   // A fence fd that was already closed, or whose number now belongs to another file, makes the
+   // driver fail with "Not a fence" on every frame while this thread holds the compositor mutex.
+   // Duplicate first so the fd cannot change under us, then only import it if it really is a sync
+   // file; the surface is rendered either way.
    attribs[1]= dup(fence_fd);
    if (attribs[1] == -1)
    {
       printf("Failed to dup acquire fence\n");
+      return;
+   }
+
+   struct sync_file_info fenceInfo;
+   memset( &fenceInfo, 0, sizeof(fenceInfo) );
+   if ( (ioctl( attribs[1], SYNC_IOC_FILE_INFO, &fenceInfo ) < 0) || (fenceInfo.num_fences == 0) )
+   {
+      close(attribs[1]);
       return;
    }
 
