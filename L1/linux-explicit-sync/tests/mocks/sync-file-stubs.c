@@ -100,21 +100,58 @@ int ioctl(int fd, unsigned long request, ...)
 }
 #endif
 
+/* Record of the descriptors the code under test closed. close() is replaced
+ * by a mock that does not touch the (fake) descriptors, so tests check this
+ * log instead of the descriptor table. */
+#define MOCK_CLOSE_LOG_SIZE 4096
+static int mock_close_log[MOCK_CLOSE_LOG_SIZE];
+static int mock_close_total_calls = 0;
+
+static void mock_record_close(int fd)
+{
+    if (mock_close_total_calls < MOCK_CLOSE_LOG_SIZE) {
+        mock_close_log[mock_close_total_calls] = fd;
+    }
+    ++mock_close_total_calls;
+}
+
+void mock_close_reset(void)
+{
+    mock_close_total_calls = 0;
+}
+
+int mock_close_total(void)
+{
+    return mock_close_total_calls;
+}
+
+/* Number of times fd was closed since the last reset. */
+int mock_close_count(int fd)
+{
+    int i;
+    int count = 0;
+    int limit = mock_close_total_calls < MOCK_CLOSE_LOG_SIZE ? mock_close_total_calls : MOCK_CLOSE_LOG_SIZE;
+    for (i = 0; i < limit; ++i) {
+        if (mock_close_log[i] == fd) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 /* Mock close implementation */
 #ifdef LINUX_PLATFORM
 /* Mock close - wrapped at link time with -Wl,--wrap=close */
 int __wrap_close(int fd)
 {
-    // Mock: always succeed
-    // In real implementation, this would close the file descriptor
+    mock_record_close(fd);
     return 0;
 }
 #elif defined(WINDOWS_PLATFORM) || (defined(_WIN32) && !defined(LINUX_PLATFORM))
 /* Direct mock close for Windows and other platforms */
 int close(int fd)
 {
-    // Mock: always succeed
-    // In real implementation, this would close the file descriptor
+    mock_record_close(fd);
     return 0;
 }
 #endif
