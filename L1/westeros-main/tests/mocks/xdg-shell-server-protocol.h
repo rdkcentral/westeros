@@ -189,8 +189,7 @@ struct xdg_positioner_interface {
 // Helper functions
 static inline void
 xdg_surface_send_configure(struct wl_resource *resource, uint32_t serial) {
-    (void)resource;
-    (void)serial;
+    wl_resource_post_event(resource, 0, serial);
 }
 
 static inline void

@@ -8,9 +8,9 @@ on:
         required: true
         type: string
   push:
-    branches: [main, develop, 'sprint/**', 'release/**']
+    branches: [main, develop, 'sprint/**', 'release/**', 'feature/RDKEVD-10214']
   pull_request:
-    branches: [main, develop, 'sprint/**', 'release/**']
+    branches: [main, develop, 'sprint/**', 'release/**', 'feature/RDKEVD-10214']
   workflow_dispatch:
 
 permissions:

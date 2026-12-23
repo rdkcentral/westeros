@@ -22,6 +22,7 @@ set(LINUX_EXPSYNC_SOURCES
 # Test files - from local repository
 set(LINUX_EXPSYNC_TEST_SOURCES
     ${EXPSYNC_TEST_DIR}/test_linux_expsync_l1.cpp
+    ${EXPSYNC_TEST_DIR}/test_linux_expsync_protocol_l1.cpp
 )
 
 # Mock files - from local repository (C files)

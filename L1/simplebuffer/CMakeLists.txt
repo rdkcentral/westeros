@@ -55,6 +55,7 @@ endif()
 # Test files - from local repository
 set(SIMPLEBUFFER_TEST_SOURCES
     ${SIMPLEBUFFER_TEST_DIR}/westeros_simplebuffer_test.cpp
+    ${SIMPLEBUFFER_TEST_DIR}/westeros_simplebuffer_protocol_test.cpp
 )
 
 # Mock files - from local repository

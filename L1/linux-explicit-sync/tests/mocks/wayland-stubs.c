@@ -6,15 +6,46 @@
 /* Global mock state */
 static int mock_resource_id_counter = 1000;
 static int mock_protocol_error_code = -1;
+static int mock_protocol_error_count = 0;
+static int mock_no_memory_count = 0;
+static int mock_fail_create_countdown = 0;
+static struct wl_resource *mock_last_resource = NULL;
+
+struct wl_resource* mock_get_last_resource(void)
+{
+    return mock_last_resource;
+}
 
 void mock_reset_protocol_error(void)
 {
     mock_protocol_error_code = -1;
+    mock_protocol_error_count = 0;
 }
 
 int mock_get_protocol_error_code(void)
 {
     return mock_protocol_error_code;
+}
+
+int mock_get_protocol_error_count(void)
+{
+    return mock_protocol_error_count;
+}
+
+int mock_get_no_memory_count(void)
+{
+    return mock_no_memory_count;
+}
+
+void mock_reset_no_memory(void)
+{
+    mock_no_memory_count = 0;
+}
+
+/* The nth following wl_resource_create call (1 = the next one) returns NULL. */
+void mock_fail_resource_create(int nth)
+{
+    mock_fail_create_countdown = nth;
 }
 
 /* wl_global functions */
@@ -44,6 +75,9 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
                                        int version,
                                        uint32_t id)
 {
+    if (mock_fail_create_countdown > 0 && --mock_fail_create_countdown == 0) {
+        return NULL;
+    }
     struct wl_resource *resource = (struct wl_resource*)calloc(1, sizeof(struct wl_resource));
     if (resource) {
         resource->client = client;
@@ -52,6 +86,7 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
         resource->id = id ? id : mock_resource_id_counter++;
         wl_list_init(&resource->link);
         wl_list_init(&resource->destroy_signal);
+        mock_last_resource = resource;
     }
     return resource;
 }
@@ -59,8 +94,24 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
 void wl_resource_destroy(struct wl_resource *resource)
 {
     if (resource) {
+        /* Like libwayland, tell the destroy listeners before running the destructor.
+         * Listeners remove themselves, so the next entry is read first. */
+        if (resource->destroy_signal.next) {
+            struct wl_list *pos = resource->destroy_signal.next;
+            while (pos != &resource->destroy_signal) {
+                struct wl_list *next = pos->next;
+                struct wl_listener *listener = (struct wl_listener*)((char*)pos - offsetof(struct wl_listener, link));
+                if (listener->notify) {
+                    listener->notify(listener, resource);
+                }
+                pos = next;
+            }
+        }
         if (resource->destroy) {
             resource->destroy(resource);
+        }
+        if (resource == mock_last_resource) {
+            mock_last_resource = NULL;
         }
         free(resource);
     }
@@ -71,11 +122,13 @@ void wl_resource_post_error(struct wl_resource *resource,
                            const char *msg, ...)
 {
     mock_protocol_error_code = (int)code;
+    ++mock_protocol_error_count;
     fprintf(stderr, "Mock: wl_resource_post_error code=%u msg=%s\n", code, msg);
 }
 
 void wl_resource_post_no_memory(struct wl_resource *resource)
 {
+    ++mock_no_memory_count;
     fprintf(stderr, "Mock: wl_resource_post_no_memory\n");
 }
 
@@ -136,7 +189,7 @@ uint32_t wl_resource_get_id(struct wl_resource *resource)
 void wl_client_post_no_memory(struct wl_client *client)
 {
     (void)client;
-    /* Mock implementation - just log or do nothing */
+    ++mock_no_memory_count;
 }
 
 struct wl_list* wl_resource_get_link(struct wl_resource *resource)

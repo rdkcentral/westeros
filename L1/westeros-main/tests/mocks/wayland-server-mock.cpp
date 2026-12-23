@@ -24,6 +24,7 @@
 #include "xdg-shell-server-protocol.h"
 #include "wayland-server-mock-track.h"
 #include <algorithm>
+#include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -44,6 +45,7 @@ struct MockEventLoopState {
 std::map<wl_display *, MockDisplayState> g_displayState;
 std::map<wl_event_loop *, MockEventLoopState> g_eventLoopState;
 std::map<wl_client *, wl_display *> g_clientDisplays;
+std::map<wl_global *, wl_display *> g_globalDisplays;
 
 // Resource lifetime tracking. A resource is "live" from wl_resource_create
 // until wl_resource_destroy. Destroying a resource that is not live (already
@@ -54,12 +56,87 @@ std::map<wl_resource *, bool> g_liveResources;
 std::map<const wl_interface *, int> g_destructorCallsByInterface;
 int g_invalidResourceDestroyCount = 0;
 int g_callbackSendDoneCount = 0;
+std::map<wl_resource *, int> g_bufferReleaseCounts;
+int g_invalidBufferReleaseCount = 0;
+const wl_interface *g_failGlobalInterface = nullptr;
+bool g_failEventSourceFd = false;
+void (*g_displayRunHook)(wl_display *, void *) = nullptr;
+void *g_displayRunData = nullptr;
+std::vector<MockInputEvent> g_inputEvents;
+std::vector<MockProtocolError> g_protocolErrors;
+std::vector<MockXdgConfigure> g_xdgConfigures;
+const wl_interface *g_failResourceInterface = nullptr;
+int g_noMemoryCount = 0;
+}
+
+const std::vector<MockProtocolError>& mockProtocolErrors(void) {
+    return g_protocolErrors;
+}
+
+const std::vector<MockXdgConfigure>& mockXdgConfigures(void) {
+    return g_xdgConfigures;
+}
+
+wl_resource *mockResourceForId(wl_client *client, uint32_t id) {
+    for (const auto &entry : g_liveResources) {
+        if (entry.first->client == client && entry.first->id == id) return entry.first;
+    }
+    return nullptr;
+}
+
+void mockFailNextResourceCreate(const wl_interface *interface) {
+    g_failResourceInterface = interface;
+}
+
+int mockNoMemoryCount(void) {
+    return g_noMemoryCount;
+}
+
+const std::vector<MockInputEvent>& mockInputEvents(void) {
+    return g_inputEvents;
+}
+
+void mockInputEventsReset(void) {
+    g_inputEvents.clear();
 }
 
 void mockResourceTrackingReset(void) {
     g_destructorCallsByInterface.clear();
     g_invalidResourceDestroyCount = 0;
     g_callbackSendDoneCount = 0;
+    g_bufferReleaseCounts.clear();
+    g_invalidBufferReleaseCount = 0;
+    g_failGlobalInterface = nullptr;
+    g_failEventSourceFd = false;
+    g_displayRunHook = nullptr;
+    g_displayRunData = nullptr;
+    mockInputEventsReset();
+    g_protocolErrors.clear();
+    g_xdgConfigures.clear();
+    g_failResourceInterface = nullptr;
+    g_noMemoryCount = 0;
+}
+
+int mockBufferReleaseCount(wl_resource *resource) {
+    auto it = g_bufferReleaseCounts.find(resource);
+    return it == g_bufferReleaseCounts.end() ? 0 : it->second;
+}
+
+int mockInvalidBufferReleaseCount(void) {
+    return g_invalidBufferReleaseCount;
+}
+
+void mockFailNextGlobalCreate(const wl_interface *interface) {
+    g_failGlobalInterface = interface;
+}
+
+void mockFailNextEventSourceFd(void) {
+    g_failEventSourceFd = true;
+}
+
+void mockDisplayRunHook(void (*hook)(wl_display *, void *), void *data) {
+    g_displayRunHook = hook;
+    g_displayRunData = data;
 }
 
 bool mockResourceIsLive(wl_resource *resource) {
@@ -120,6 +197,14 @@ wl_display* wl_display_create(void) {
 void wl_display_destroy(wl_display *display) {
     if (!display) return;
 
+    for (auto it = g_globalDisplays.begin(); it != g_globalDisplays.end();) {
+        if (it->second == display) {
+            delete it->first;
+            it = g_globalDisplays.erase(it);
+        } else {
+            ++it;
+        }
+    }
     auto displayIt = g_displayState.find(display);
     if (displayIt != g_displayState.end()) {
         for (auto client : displayIt->second.clients) {
@@ -152,6 +237,9 @@ void wl_display_run(wl_display *display) {
     auto state = g_displayState.find(display);
     if (state != g_displayState.end()) {
         state->second.running = true;
+        if (g_displayRunHook) {
+            g_displayRunHook(display, g_displayRunData);
+        }
     }
 }
 
@@ -183,7 +271,12 @@ uint32_t wl_display_next_serial(wl_display *display) {
 
 // Resource functions
 wl_resource* wl_resource_create(wl_client *client, const wl_interface *interface, int version, uint32_t id) {
+    if (g_failResourceInterface && g_failResourceInterface == interface) {
+        g_failResourceInterface = nullptr;
+        return nullptr;
+    }
     wl_resource *resource = new wl_resource{};
+    g_bufferReleaseCounts.erase(resource);
     resource->client = client;
     resource->interface = interface;
     resource->version = version;
@@ -244,16 +337,20 @@ wl_client* wl_resource_get_client(wl_resource *resource) {
 }
 
 void wl_resource_post_event(wl_resource *resource, uint32_t opcode, ...) {
-    (void)resource;
-    (void)opcode;
-    // Mock does nothing
+    if (mockResourceIsLive(resource) && resource->interface == &xdg_surface_interface && opcode == 0) {
+        va_list args;
+        va_start(args, opcode);
+        uint32_t serial = va_arg(args, uint32_t);
+        va_end(args);
+        g_xdgConfigures.push_back({resource, serial});
+    }
 }
 
 void wl_resource_post_error(wl_resource *resource, uint32_t code, const char *msg, ...) {
     (void)resource;
     (void)code;
     (void)msg;
-    // Mock does nothing
+    g_protocolErrors.push_back({resource, code});
 }
 
 // Client functions
@@ -273,8 +370,11 @@ wl_display* wl_client_get_display(wl_client *client) {
 
 // Buffer server functions
 void wl_buffer_send_release(wl_resource *resource) {
-    if (!resource) return;
-    // Mock implementation - in real code would send release event to client
+    if (!mockResourceIsLive(resource) || resource->interface != &wl_buffer_interface) {
+        ++g_invalidBufferReleaseCount;
+        return;
+    }
+    ++g_bufferReleaseCounts[resource];
 }
 
 // Signal functions
@@ -385,6 +485,10 @@ int wl_array_copy(wl_array *dest, wl_array *source) {
 
 // Event loop functions
 wl_event_source* wl_event_loop_add_fd(wl_event_loop *loop, int fd, uint32_t mask, int (*func)(int fd, uint32_t mask, void *data), void *data) {
+    if (g_failEventSourceFd) {
+        g_failEventSourceFd = false;
+        return nullptr;
+    }
     (void)mask;
     auto state = g_eventLoopState.find(loop);
     if (state == g_eventLoopState.end()) return nullptr;
@@ -477,16 +581,22 @@ int32_t wl_shm_buffer_get_height(wl_shm_buffer *buffer) {
 
 // Global interface mocking
 wl_global* wl_global_create(wl_display *display, const wl_interface *interface, int version, void *data, wl_global_bind_func_t bind) {
+    if (g_failGlobalInterface == interface) {
+        g_failGlobalInterface = nullptr;
+        return nullptr;
+    }
     (void)display;
     (void)version;
     wl_global *global = new wl_global{};
     global->interface = interface;
     global->data = data;
     global->bind = bind;
+    g_globalDisplays[global] = display;
     return global;
 }
 
 void wl_global_destroy(wl_global *global) {
+    g_globalDisplays.erase(global);
     if (global) delete global;
 }
 
@@ -548,17 +658,22 @@ int wl_resource_instance_of(wl_resource *resource, const wl_interface *interface
 
 void wl_resource_post_no_memory(wl_resource *resource) {
     (void)resource;
+    ++g_noMemoryCount;
 }
 
 void wl_client_post_no_memory(wl_client *client) {
     (void)client;
+    ++g_noMemoryCount;
 }
 
 // List manipulation functions
 void wl_list_insert_list(wl_list *list, wl_list *other) {
-    (void)list;
-    (void)other;
-    // Mock implementation - does nothing
+    if (wl_list_empty(other)) return;
+    other->next->prev = list;
+    other->prev->next = list->next;
+    list->next->prev = other->prev;
+    list->next = other->next;
+    // As in libwayland, the caller reinitializes the source head after splicing.
 }
 
 // Protocol interface declarations (these need to be defined somewhere)
@@ -596,18 +711,23 @@ void wl_keyboard_send_keymap(wl_resource *resource, uint32_t format, int32_t fd,
 
 void wl_keyboard_send_enter(wl_resource *resource, uint32_t serial, wl_resource *surface, wl_array *keys) {
     (void)resource; (void)serial; (void)surface; (void)keys;
+    g_inputEvents.push_back({MockInputEventType::KeyboardEnter, resource, surface, {}});
 }
 
 void wl_keyboard_send_leave(wl_resource *resource, uint32_t serial, wl_resource *surface) {
     (void)resource; (void)serial; (void)surface;
+    g_inputEvents.push_back({MockInputEventType::KeyboardLeave, resource, surface, {}});
 }
 
 void wl_keyboard_send_key(wl_resource *resource, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
     (void)resource; (void)serial; (void)time; (void)key; (void)state;
+    g_inputEvents.push_back({MockInputEventType::Key, resource, nullptr, {time, key, state}});
 }
 
 void wl_keyboard_send_modifiers(wl_resource *resource, uint32_t serial, uint32_t mods_depressed, uint32_t mods_latched, uint32_t mods_locked, uint32_t group) {
     (void)resource; (void)serial; (void)mods_depressed; (void)mods_latched; (void)mods_locked; (void)group;
+    g_inputEvents.push_back({MockInputEventType::Modifiers, resource, nullptr,
+                            {mods_depressed, mods_latched, mods_locked, group}});
 }
 
 void wl_keyboard_send_repeat_info(wl_resource *resource, int32_t rate, int32_t delay) {
@@ -616,34 +736,42 @@ void wl_keyboard_send_repeat_info(wl_resource *resource, int32_t rate, int32_t d
 
 void wl_pointer_send_enter(wl_resource *resource, uint32_t serial, wl_resource *surface, wl_fixed_t surface_x, wl_fixed_t surface_y) {
     (void)resource; (void)serial; (void)surface; (void)surface_x; (void)surface_y;
+    g_inputEvents.push_back({MockInputEventType::PointerEnter, resource, surface, {surface_x, surface_y}});
 }
 
 void wl_pointer_send_leave(wl_resource *resource, uint32_t serial, wl_resource *surface) {
     (void)resource; (void)serial; (void)surface;
+    g_inputEvents.push_back({MockInputEventType::PointerLeave, resource, surface, {}});
 }
 
 void wl_pointer_send_motion(wl_resource *resource, uint32_t time, wl_fixed_t surface_x, wl_fixed_t surface_y) {
     (void)resource; (void)time; (void)surface_x; (void)surface_y;
+    g_inputEvents.push_back({MockInputEventType::PointerMotion, resource, nullptr, {time, surface_x, surface_y}});
 }
 
 void wl_pointer_send_button(wl_resource *resource, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
     (void)resource; (void)serial; (void)time; (void)button; (void)state;
+    g_inputEvents.push_back({MockInputEventType::PointerButton, resource, nullptr, {time, button, state}});
 }
 
 void wl_touch_send_down(wl_resource *resource, uint32_t serial, uint32_t time, wl_resource *surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     (void)resource; (void)serial; (void)time; (void)surface; (void)id; (void)x; (void)y;
+    g_inputEvents.push_back({MockInputEventType::TouchDown, resource, surface, {time, id, x, y}});
 }
 
 void wl_touch_send_up(wl_resource *resource, uint32_t serial, uint32_t time, int32_t id) {
     (void)resource; (void)serial; (void)time; (void)id;
+    g_inputEvents.push_back({MockInputEventType::TouchUp, resource, nullptr, {time, id}});
 }
 
 void wl_touch_send_motion(wl_resource *resource, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     (void)resource; (void)time; (void)id; (void)x; (void)y;
+    g_inputEvents.push_back({MockInputEventType::TouchMotion, resource, nullptr, {time, id, x, y}});
 }
 
 void wl_touch_send_frame(wl_resource *resource) {
     (void)resource;
+    g_inputEvents.push_back({MockInputEventType::TouchFrame, resource, nullptr, {}});
 }
 
 void wl_output_send_geometry(wl_resource *resource, int32_t x, int32_t y, int32_t physical_width, int32_t physical_height, int32_t subpixel, const char *make, const char *model, int32_t transform) {

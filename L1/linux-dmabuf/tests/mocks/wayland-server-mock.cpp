@@ -23,6 +23,7 @@
 
 #include "wayland-server.h"
 #include "linux-dmabuf-unstable-v1-server-protocol.h"
+#include "dmabuf-mock-control.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -50,6 +51,17 @@ const struct wl_interface zwp_linux_buffer_params_v1_interface = mock_zwp_linux_
 
 // Global resource counter for unique IDs
 static uint32_t g_resource_id = 1000;
+
+// Observation and fault-injection state, see dmabuf-mock-control.h
+static std::vector<uint32_t> g_errors;
+static int g_resourceNoMemory = 0;
+static int g_clientNoMemory = 0;
+static int g_createdEvents = 0;
+static int g_failedEvents = 0;
+static std::vector<uint32_t> g_formatEvents;
+static std::vector<DmabufMockModifierEvent> g_modifierEvents;
+static int g_failCreateCountdown = 0;
+static struct wl_resource *g_lastResource = NULL;
 
 struct wl_global* wl_global_create(struct wl_display *display,
                                   const struct wl_interface *interface,
@@ -79,11 +91,15 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
                                       int version,
                                       uint32_t id)
 {
+    if (g_failCreateCountdown > 0 && --g_failCreateCountdown == 0) {
+        return NULL;
+    }
     struct wl_resource *resource = (struct wl_resource*)calloc(1, sizeof(struct wl_resource));
     if (resource) {
         resource->interface = interface;
         resource->version = version;
         resource->id = (id == 0) ? g_resource_id++ : id;
+        g_lastResource = resource;
     }
     return resource;
 }
@@ -91,6 +107,9 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
 void wl_resource_destroy(struct wl_resource *resource)
 {
     if (resource) {
+        if (resource == g_lastResource) {
+            g_lastResource = NULL;
+        }
         if (resource->destroy) {
             resource->destroy(resource);
         }
@@ -141,6 +160,7 @@ void wl_resource_post_error(struct wl_resource *resource,
 {
     va_list args;
     va_start(args, msg);
+    g_errors.push_back(code);
     printf("WAYLAND ERROR [code=%u]: ", code);
     vprintf(msg, args);
     printf("\n");
@@ -149,17 +169,20 @@ void wl_resource_post_error(struct wl_resource *resource,
 
 void wl_resource_post_no_memory(struct wl_resource *resource)
 {
+    ++g_resourceNoMemory;
     printf("WAYLAND ERROR: No memory\n");
 }
 
 void wl_client_post_no_memory(struct wl_client *client)
 {
+    ++g_clientNoMemory;
     printf("WAYLAND ERROR: Client no memory\n");
 }
 
 // Protocol functions
 void zwp_linux_dmabuf_v1_send_format(struct wl_resource *resource, uint32_t format)
 {
+    g_formatEvents.push_back(format);
     printf("Send format: 0x%08x\n", format);
 }
 
@@ -168,17 +191,21 @@ void zwp_linux_dmabuf_v1_send_modifier(struct wl_resource *resource,
                                        uint32_t modifier_hi,
                                        uint32_t modifier_lo)
 {
+    DmabufMockModifierEvent event = { format, modifier_hi, modifier_lo };
+    g_modifierEvents.push_back(event);
     printf("Send modifier: format=0x%08x, mod=%08x%08x\n", format, modifier_hi, modifier_lo);
 }
 
 void zwp_linux_buffer_params_v1_send_created(struct wl_resource *resource,
                                              struct wl_resource *buffer)
 {
+    ++g_createdEvents;
     printf("Send buffer created\n");
 }
 
 void zwp_linux_buffer_params_v1_send_failed(struct wl_resource *resource)
 {
+    ++g_failedEvents;
     printf("Send buffer creation failed\n");
 }
 
@@ -229,4 +256,72 @@ void* wl_global_get_user_data(struct wl_global *global)
 {
     return global ? global->data : NULL;
 }
+
+// ============================================================================
+// Test controls declared in dmabuf-mock-control.h
+// ============================================================================
+
+namespace dmabuf_mock
+{
+
+void reset()
+{
+    g_errors.clear();
+    g_resourceNoMemory = 0;
+    g_clientNoMemory = 0;
+    g_createdEvents = 0;
+    g_failedEvents = 0;
+    g_formatEvents.clear();
+    g_modifierEvents.clear();
+    g_failCreateCountdown = 0;
+    g_lastResource = NULL;
+    resetRenderer();
+}
+
+void failResourceCreate(int nth)
+{
+    g_failCreateCountdown = nth;
+}
+
+const std::vector<uint32_t>& errors()
+{
+    return g_errors;
+}
+
+int resourceNoMemoryCount()
+{
+    return g_resourceNoMemory;
+}
+
+int clientNoMemoryCount()
+{
+    return g_clientNoMemory;
+}
+
+int createdCount()
+{
+    return g_createdEvents;
+}
+
+int failedCount()
+{
+    return g_failedEvents;
+}
+
+const std::vector<uint32_t>& formats()
+{
+    return g_formatEvents;
+}
+
+const std::vector<DmabufMockModifierEvent>& modifiers()
+{
+    return g_modifierEvents;
+}
+
+struct wl_resource* lastResource()
+{
+    return g_lastResource;
+}
+
+} // namespace dmabuf_mock
 

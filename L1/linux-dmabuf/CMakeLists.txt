@@ -27,6 +27,7 @@ endif()
 # Test files - from local repository
 set(LINUX_DMABUF_TEST_SOURCES
     ${DMABUF_TEST_DIR}/test_linux_dmabuf_l1.cpp
+    ${DMABUF_TEST_DIR}/test_linux_dmabuf_protocol_l1.cpp
 )
 
 # Mock files - from local repository

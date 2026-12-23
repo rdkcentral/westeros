@@ -28,7 +28,15 @@
 #include <map>
 #include <vector>
 #include <unistd.h>
+#include "simplebuffer-mock-control.h"
 
+// Observation and fault-injection state, see simplebuffer-mock-control.h
+static std::vector<uint32_t> g_errors;
+static std::vector<SbMockEvent> g_events;
+static int g_resourceNoMemory = 0;
+static int g_clientNoMemory = 0;
+static int g_failCreateCountdown = 0;
+static struct wl_resource *g_lastResource = NULL;
 // Export protocol interface objects referenced by the implementation and tests.
 extern "C" {
 extern const struct wl_interface wl_sb_interface = {
@@ -81,6 +89,9 @@ void wl_global_destroy(struct wl_global *global) {
 }
 
 struct wl_resource* wl_resource_create(struct wl_client *client, const struct wl_interface *interface, int version, uint32_t id) {
+    if (g_failCreateCountdown > 0 && --g_failCreateCountdown == 0) {
+        return NULL;
+    }
     struct wl_resource* resource = (struct wl_resource*)malloc(sizeof(struct wl_resource));
     if (resource) {
         resource->interface = interface;
@@ -89,6 +100,7 @@ struct wl_resource* wl_resource_create(struct wl_client *client, const struct wl
         resource->destroy = NULL;
         resource->version = version;
         resource->id = id;
+        g_lastResource = resource;
     }
     return resource;
 }
@@ -119,7 +131,7 @@ void wl_resource_set_implementation(struct wl_resource *resource, const void *im
 }
 
 void wl_client_post_no_memory(struct wl_client *client) {
-    // Mock implementation - do nothing
+    ++g_clientNoMemory;
 }
 
 struct wl_event_source* wl_event_loop_add_timer(struct wl_event_loop *loop, wl_event_loop_timer_func_t func, void *data) {
@@ -171,20 +183,29 @@ void wl_simple_shell_send_get_surfaces_done(struct wl_resource *resource) {
 
 // Simplebuffer protocol mock functions
 void wl_resource_post_event(struct wl_resource *resource, uint32_t opcode, ...) {
-    // Mock implementation
+    // Only the simplebuffer format event is posted; its single argument is a uint32.
+    va_list args;
+    va_start(args, opcode);
+    SbMockEvent event = { opcode, va_arg(args, uint32_t) };
+    va_end(args);
+    g_events.push_back(event);
 }
 
 void wl_resource_post_error(struct wl_resource *resource, uint32_t code, const char *msg, ...) {
-    // Mock implementation
+    g_errors.push_back(code);
 }
 
 void wl_resource_post_no_memory(struct wl_resource *resource) {
     // Mock implementation - resource out of memory error
     (void)resource;
+    ++g_resourceNoMemory;
 }
 
 void wl_resource_destroy(struct wl_resource *resource) {
     if (resource) {
+        if (resource == g_lastResource) {
+            g_lastResource = NULL;
+        }
         if (resource->destroy) {
             resource->destroy(resource);
         }
@@ -196,3 +217,41 @@ int wl_resource_instance_of(struct wl_resource *resource, const struct wl_interf
     // Mock implementation - return 1 for success
     return 1;
 }
+
+// Test controls declared in simplebuffer-mock-control.h
+namespace sb_mock {
+
+void reset() {
+    g_errors.clear();
+    g_events.clear();
+    g_resourceNoMemory = 0;
+    g_clientNoMemory = 0;
+    g_failCreateCountdown = 0;
+    g_lastResource = NULL;
+}
+
+void failResourceCreate(int nth) {
+    g_failCreateCountdown = nth;
+}
+
+const std::vector<uint32_t>& errors() {
+    return g_errors;
+}
+
+int resourceNoMemoryCount() {
+    return g_resourceNoMemory;
+}
+
+int clientNoMemoryCount() {
+    return g_clientNoMemory;
+}
+
+const std::vector<SbMockEvent>& events() {
+    return g_events;
+}
+
+struct wl_resource* lastResource() {
+    return g_lastResource;
+}
+
+} // namespace sb_mock

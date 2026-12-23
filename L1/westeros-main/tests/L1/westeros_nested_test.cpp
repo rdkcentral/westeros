@@ -25,6 +25,7 @@
  */
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
 #include <vector>
 #include <unistd.h>
 #include "westeros-compositor.h"
@@ -32,9 +33,9 @@
 
 using namespace testing;
 
-// Static callbacks for listener
-static bool g_connectionStartedCalled = false;
-static bool g_connectionEndedCalled = false;
+// Static callbacks for listener. They run on the nested connection's thread.
+static std::atomic<bool> g_connectionStartedCalled(false);
+static std::atomic<bool> g_connectionEndedCalled(false);
 
 static void connectionStartedCallback(void* userData) {
     (void)userData;  // Prevent unused parameter warning
@@ -862,5 +863,89 @@ TEST_F(WesterosNestedL1Test, AttachCommit_VariousSizes) {
         }
         SUCCEED();
     }
+}
+
+// Nested connection lifecycle. The client mock connects every time, so these
+// tests assert on the connection instead of skipping when it is missing.
+
+// The nested thread runs until the display dispatch fails, which the mock does
+// at once, and then reports the connection as ended.
+static bool waitForConnectionEnded() {
+    for (int i = 0; i < 300 && !g_connectionEndedCalled; ++i) {
+        usleep(10000);
+    }
+    return g_connectionEndedCalled;
+}
+
+TEST_F(WesterosNestedL1Test, Create_ConnectsAndExposesDisplayAndCompositionSurface) {
+    nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 1920, 1080, &listener, this);
+
+    ASSERT_NE(nullptr, nestedConnection);
+    EXPECT_NE(nullptr, WstNestedConnectionGetDisplay(nestedConnection));
+    EXPECT_NE(nullptr, WstNestedConnectionGetCompositionSurface(nestedConnection));
+    EXPECT_TRUE(waitForConnectionEnded());
+}
+
+TEST_F(WesterosNestedL1Test, Create_WithZeroWidthOrHeight_HasNoCompositionSurface) {
+    nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 0, 1080, &listener, this);
+
+    ASSERT_NE(nullptr, nestedConnection);
+    EXPECT_NE(nullptr, WstNestedConnectionGetDisplay(nestedConnection));
+    EXPECT_EQ(nullptr, WstNestedConnectionGetCompositionSurface(nestedConnection));
+    EXPECT_TRUE(waitForConnectionEnded());
+}
+
+TEST_F(WesterosNestedL1Test, Create_ReportsConnectionStartedAndEnded) {
+    nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 1920, 1080, &listener, this);
+
+    ASSERT_NE(nullptr, nestedConnection);
+    EXPECT_TRUE(waitForConnectionEnded());
+    EXPECT_TRUE(g_connectionStartedCalled);
+}
+
+TEST_F(WesterosNestedL1Test, Create_WithoutListener_ConnectsAndDestroys) {
+    nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 1920, 1080, nullptr, this);
+
+    ASSERT_NE(nullptr, nestedConnection);
+    // No listener to report the end of the thread: give it time to finish.
+    usleep(50000);
+}
+
+TEST_F(WesterosNestedL1Test, Disconnect_AfterConnectionEnded_ThenDestroy) {
+    nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 1920, 1080, &listener, this);
+    ASSERT_NE(nullptr, nestedConnection);
+    ASSERT_TRUE(waitForConnectionEnded());
+
+    WstNestedConnectionDisconnect(nestedConnection);
+    WstNestedConnectionDisconnect(nestedConnection);
+    WstNestedConnectionDestroy(nestedConnection);
+    nestedConnection = nullptr;
+}
+
+TEST_F(WesterosNestedL1Test, CreateDestroyCycles_EachConnectionEndsItsThread) {
+    for (int cycle = 0; cycle < 5; ++cycle) {
+        g_connectionEndedCalled = false;
+        nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 1920, 1080, &listener, this);
+        ASSERT_NE(nullptr, nestedConnection) << "cycle " << cycle;
+        EXPECT_TRUE(waitForConnectionEnded()) << "cycle " << cycle;
+
+        WstNestedConnectionDestroy(nestedConnection);
+        nestedConnection = nullptr;
+    }
+}
+
+TEST_F(WesterosNestedL1Test, VpcSurface_FollowsItsNestedSurface) {
+    nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 1920, 1080, &listener, this);
+    ASSERT_NE(nullptr, nestedConnection);
+
+    struct wl_surface* surface = WstNestedConnectionCreateSurface(nestedConnection);
+    ASSERT_NE(nullptr, surface);
+    struct wl_vpc_surface* vpcSurface = WstNestedConnectionGetVpcSurface(nestedConnection, surface);
+    EXPECT_NE(nullptr, vpcSurface);
+    EXPECT_EQ(nullptr, WstNestedConnectionGetVpcSurface(nestedConnection, nullptr));
+
+    WstNestedConnectionDestroyVpcSurface(nestedConnection, vpcSurface);
+    WstNestedConnectionDestroySurface(nestedConnection, surface);
+    EXPECT_TRUE(waitForConnectionEnded());
 }
 
