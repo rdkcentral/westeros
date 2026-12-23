@@ -79,20 +79,21 @@ extern const struct wl_interface zwp_linux_explicit_synchronization_v1_interface
 extern const struct wl_interface zwp_linux_surface_synchronization_v1_interface;
 extern const struct wl_interface zwp_linux_buffer_release_v1_interface;
 
-/* Send event functions */
+/* Send event functions: the mock records the events so tests can check them */
+void mock_expsync_record_fenced_release(struct wl_resource *resource, int32_t fence);
+void mock_expsync_record_immediate_release(struct wl_resource *resource);
+
 static inline void
 zwp_linux_buffer_release_v1_send_fenced_release(struct wl_resource *resource,
                                                 int32_t fence)
 {
-    // Mock: Event would be sent to client
-    // In real implementation, this marshals the event
+    mock_expsync_record_fenced_release(resource, fence);
 }
 
 static inline void
 zwp_linux_buffer_release_v1_send_immediate_release(struct wl_resource *resource)
 {
-    // Mock: Event would be sent to client
-    // In real implementation, this marshals the event
+    mock_expsync_record_immediate_release(resource);
 }
 
 #ifdef __cplusplus

@@ -67,16 +67,19 @@ jobs:
             -DENABLE_COVERAGE=ON \
             -DWESTEROS_MAIN_SRC_ROOT="${GITHUB_WORKSPACE}" \
             -DBUILD_WESTEROS_MAIN_TESTS=ON \
-            -DBUILD_SIMPLESHELL_TESTS=OFF \
-            -DBUILD_SIMPLEBUFFER_TESTS=OFF \
-            -DBUILD_LINUX_DMABUF_TESTS=OFF \
-            -DBUILD_LINUX_EXPSYNC_TESTS=OFF
+            -DBUILD_SIMPLESHELL_TESTS=ON \
+            -DBUILD_SIMPLEBUFFER_TESTS=ON \
+            -DBUILD_LINUX_DMABUF_TESTS=ON \
+            -DBUILD_LINUX_EXPSYNC_TESTS=ON
 
       - name: Build L1 tests
         run: cmake --build build --parallel "$(nproc)"
 
       - name: Run Westeros L1 tests
         run: ctest --test-dir build -L WesterosMain --output-on-failure
+
+      - name: Run protocol module L1 tests (dmabuf, explicit sync, simplebuffer)
+        run: ctest --test-dir build -L "LinuxDMABuf|LinuxExplicitSync|SimpleBuffer" --output-on-failure
 
       - name: Generate Westeros coverage report
         run: cmake --build build --target coverage-westeros-main --parallel
