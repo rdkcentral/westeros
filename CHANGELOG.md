@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.6
+- Date: 29 December 2026
+- Tag/Revision: 2.1.6
+- Highlights:
+  - Fix crash caused by double free of surface frame callback.
+  - Update version string to only include hotfix when it is non-zero
+  - Potential fix for pull request finding ‘Removing public version macros breaks existing consumers’
+  - L1 frame callback test
+  - RDKEMW-30006 : Westeros updated to ensure frame callbacks are always sent
+  - RDKEMW-30006 : Update frame callback L1 tests for done on surface destroy
+  - RDKEMW-30006 : Make frame done watchdog log rate limit per context
+
 ## 2.1.5
 - Date: 17 November 2026
 - Tag/Revision: 2.1.5
