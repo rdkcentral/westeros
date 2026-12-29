@@ -44,6 +44,16 @@ int mockResourceInvalidDestroyCount(void);
 // Number of wl_callback_send_done calls on live resources.
 int mockCallbackSendDoneCount(void);
 
+int mockBufferReleaseCount(struct wl_resource *resource);
+int mockInvalidBufferReleaseCount(void);
+
+// One-shot failures used to exercise compositor startup fallback paths.
+void mockFailNextGlobalCreate(const struct wl_interface *interface);
+void mockFailNextEventSourceFd(void);
+
+// Runs synchronously from the mocked wl_display_run, instead of a real loop.
+void mockDisplayRunHook(void (*hook)(struct wl_display *, void *), void *data);
+
 // Destroy every live resource of client in ascending object-id order, the
 // order libwayland's wl_client_destroy uses.
 void mockClientDestroyResourcesInIdOrder(struct wl_client *client);

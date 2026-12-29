@@ -358,6 +358,54 @@ if(GTest_FOUND OR GTEST_FOUND)
 
     message(STATUS "    ✓ Westeros vpc and event queue L1 tests configured")
 
+    # The test includes the compositor to exercise its static graphics handlers.
+    add_executable(test_westeros_surface_paths_l1
+        ${WESTEROS_MAIN_TEST_DIR}/westeros_surface_paths_test.cpp
+        ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
+        ${WESTEROS_MAIN_SRC_ROOT}/westeros-nested.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/wayland-server-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/wayland-client-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/simpleshell-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/egl-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/xkbcommon-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/gstreamer-mock.cpp
+    )
+    target_include_directories(test_westeros_surface_paths_l1 PRIVATE
+        ${WESTEROS_MAIN_SRC_ROOT}
+        ${WESTEROS_MAIN_SRC_ROOT}/simpleshell
+        ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync
+        ${WESTEROS_MAIN_MOCK_DIR}
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol
+        ${CMAKE_SOURCE_DIR}/common/include
+    )
+    target_link_libraries(test_westeros_surface_paths_l1
+        westeros-test-common GTest::gtest GTest::gtest_main GTest::gmock
+        ${CMAKE_DL_LIBS} pthread
+    )
+    target_compile_definitions(test_westeros_surface_paths_l1 PRIVATE
+        UNIT_TEST USE_XDG_STABLE WESTEROS_HAVE_WAYLAND_EGL
+    )
+    target_compile_options(test_westeros_surface_paths_l1 PRIVATE
+        -Wno-error -Wno-c++20-extensions -Wno-unused-function
+        -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers
+        -Wno-format -Wno-type-limits
+    )
+    # Isolate startup's /tmp scan from the host filesystem.
+    target_link_options(test_westeros_surface_paths_l1 PRIVATE
+        -Wl,--wrap=opendir -Wl,--wrap=eventfd
+    )
+    if(ENABLE_COVERAGE)
+        target_compile_options(test_westeros_surface_paths_l1 PRIVATE --coverage -fprofile-arcs -ftest-coverage)
+        target_link_options(test_westeros_surface_paths_l1 PRIVATE --coverage)
+    endif()
+    add_test(NAME WesterosSurfacePathsL1Tests COMMAND test_westeros_surface_paths_l1)
+    set_tests_properties(WesterosSurfacePathsL1Tests PROPERTIES
+        TIMEOUT 60
+        LABELS "L1;WesterosMain;Component"
+    )
+
     # Westeros explicit-sync buffer_release L1 tests. Builds the compositor with
     # ENABLE_LEXPSYNCPROTOCOL, as on device, so westeros-linux-expsync.cpp is
     # included into westeros-compositor.cpp. The explicit-sync protocol mocks

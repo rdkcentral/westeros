@@ -44,6 +44,7 @@ struct MockEventLoopState {
 std::map<wl_display *, MockDisplayState> g_displayState;
 std::map<wl_event_loop *, MockEventLoopState> g_eventLoopState;
 std::map<wl_client *, wl_display *> g_clientDisplays;
+std::map<wl_global *, wl_display *> g_globalDisplays;
 
 // Resource lifetime tracking. A resource is "live" from wl_resource_create
 // until wl_resource_destroy. Destroying a resource that is not live (already
@@ -54,12 +55,46 @@ std::map<wl_resource *, bool> g_liveResources;
 std::map<const wl_interface *, int> g_destructorCallsByInterface;
 int g_invalidResourceDestroyCount = 0;
 int g_callbackSendDoneCount = 0;
+std::map<wl_resource *, int> g_bufferReleaseCounts;
+int g_invalidBufferReleaseCount = 0;
+const wl_interface *g_failGlobalInterface = nullptr;
+bool g_failEventSourceFd = false;
+void (*g_displayRunHook)(wl_display *, void *) = nullptr;
+void *g_displayRunData = nullptr;
 }
 
 void mockResourceTrackingReset(void) {
     g_destructorCallsByInterface.clear();
     g_invalidResourceDestroyCount = 0;
     g_callbackSendDoneCount = 0;
+    g_bufferReleaseCounts.clear();
+    g_invalidBufferReleaseCount = 0;
+    g_failGlobalInterface = nullptr;
+    g_failEventSourceFd = false;
+    g_displayRunHook = nullptr;
+    g_displayRunData = nullptr;
+}
+
+int mockBufferReleaseCount(wl_resource *resource) {
+    auto it = g_bufferReleaseCounts.find(resource);
+    return it == g_bufferReleaseCounts.end() ? 0 : it->second;
+}
+
+int mockInvalidBufferReleaseCount(void) {
+    return g_invalidBufferReleaseCount;
+}
+
+void mockFailNextGlobalCreate(const wl_interface *interface) {
+    g_failGlobalInterface = interface;
+}
+
+void mockFailNextEventSourceFd(void) {
+    g_failEventSourceFd = true;
+}
+
+void mockDisplayRunHook(void (*hook)(wl_display *, void *), void *data) {
+    g_displayRunHook = hook;
+    g_displayRunData = data;
 }
 
 bool mockResourceIsLive(wl_resource *resource) {
@@ -120,6 +155,14 @@ wl_display* wl_display_create(void) {
 void wl_display_destroy(wl_display *display) {
     if (!display) return;
 
+    for (auto it = g_globalDisplays.begin(); it != g_globalDisplays.end();) {
+        if (it->second == display) {
+            delete it->first;
+            it = g_globalDisplays.erase(it);
+        } else {
+            ++it;
+        }
+    }
     auto displayIt = g_displayState.find(display);
     if (displayIt != g_displayState.end()) {
         for (auto client : displayIt->second.clients) {
@@ -152,6 +195,9 @@ void wl_display_run(wl_display *display) {
     auto state = g_displayState.find(display);
     if (state != g_displayState.end()) {
         state->second.running = true;
+        if (g_displayRunHook) {
+            g_displayRunHook(display, g_displayRunData);
+        }
     }
 }
 
@@ -184,6 +230,7 @@ uint32_t wl_display_next_serial(wl_display *display) {
 // Resource functions
 wl_resource* wl_resource_create(wl_client *client, const wl_interface *interface, int version, uint32_t id) {
     wl_resource *resource = new wl_resource{};
+    g_bufferReleaseCounts.erase(resource);
     resource->client = client;
     resource->interface = interface;
     resource->version = version;
@@ -273,8 +320,11 @@ wl_display* wl_client_get_display(wl_client *client) {
 
 // Buffer server functions
 void wl_buffer_send_release(wl_resource *resource) {
-    if (!resource) return;
-    // Mock implementation - in real code would send release event to client
+    if (!mockResourceIsLive(resource) || resource->interface != &wl_buffer_interface) {
+        ++g_invalidBufferReleaseCount;
+        return;
+    }
+    ++g_bufferReleaseCounts[resource];
 }
 
 // Signal functions
@@ -385,6 +435,10 @@ int wl_array_copy(wl_array *dest, wl_array *source) {
 
 // Event loop functions
 wl_event_source* wl_event_loop_add_fd(wl_event_loop *loop, int fd, uint32_t mask, int (*func)(int fd, uint32_t mask, void *data), void *data) {
+    if (g_failEventSourceFd) {
+        g_failEventSourceFd = false;
+        return nullptr;
+    }
     (void)mask;
     auto state = g_eventLoopState.find(loop);
     if (state == g_eventLoopState.end()) return nullptr;
@@ -477,16 +531,22 @@ int32_t wl_shm_buffer_get_height(wl_shm_buffer *buffer) {
 
 // Global interface mocking
 wl_global* wl_global_create(wl_display *display, const wl_interface *interface, int version, void *data, wl_global_bind_func_t bind) {
+    if (g_failGlobalInterface == interface) {
+        g_failGlobalInterface = nullptr;
+        return nullptr;
+    }
     (void)display;
     (void)version;
     wl_global *global = new wl_global{};
     global->interface = interface;
     global->data = data;
     global->bind = bind;
+    g_globalDisplays[global] = display;
     return global;
 }
 
 void wl_global_destroy(wl_global *global) {
+    g_globalDisplays.erase(global);
     if (global) delete global;
 }
 

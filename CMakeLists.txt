@@ -247,7 +247,7 @@ if(ENABLE_COVERAGE)
         # Individual component coverage targets
         add_custom_target(coverage-westeros-main
             COMMAND ${LCOV_PATH} --directory L1/westeros-main --zerocounters
-            COMMAND ${CMAKE_CTEST_COMMAND} -L "WesterosMain" --output-on-failure || true
+            COMMAND ${CMAKE_CTEST_COMMAND} -L "WesterosMain" --output-on-failure
             COMMAND ${LCOV_PATH} --directory L1/westeros-main --capture --include '*/westeros-compositor.cpp' --include '*/westeros-render.cpp' --include '*/westeros-nested.cpp' --output-file coverage_westeros_main_filtered.info --rc branch_coverage=1
             COMMAND ${GENHTML_PATH} -o coverage_html_westeros_main coverage_westeros_main_filtered.info --title "Westeros Main Coverage" --legend --branch-coverage
             COMMAND ${LCOV_PATH} --list coverage_westeros_main_filtered.info
@@ -348,6 +348,11 @@ if(TARGET coverage)
     foreach(test_target IN ITEMS
             test_westeros_main_l1
             test_westeros_nested_l1
+            test_westeros_frame_callback_l1
+            test_westeros_invalidate_l1
+            test_westeros_vpc_eventqueue_l1
+            test_westeros_surface_paths_l1
+            test_westeros_expsync_release_l1
             test_simpleshell_l1
             test_simplebuffer_l1
             test_linux_dmabuf_l1
@@ -359,12 +364,15 @@ if(TARGET coverage)
 endif()
 
 if(TARGET coverage-westeros-main)
-    if(TARGET test_westeros_main_l1)
-        add_dependencies(coverage-westeros-main test_westeros_main_l1)
-    endif()
-    if(TARGET test_westeros_nested_l1)
-        add_dependencies(coverage-westeros-main test_westeros_nested_l1)
-    endif()
+    foreach(test_target IN ITEMS
+            test_westeros_main_l1 test_westeros_nested_l1
+            test_westeros_frame_callback_l1 test_westeros_invalidate_l1
+            test_westeros_vpc_eventqueue_l1 test_westeros_surface_paths_l1
+            test_westeros_expsync_release_l1)
+        if(TARGET ${test_target})
+            add_dependencies(coverage-westeros-main ${test_target})
+        endif()
+    endforeach()
 endif()
 
 if(TARGET coverage-simpleshell AND TARGET test_simpleshell_l1)
