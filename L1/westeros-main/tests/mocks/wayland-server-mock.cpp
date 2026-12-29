@@ -24,6 +24,7 @@
 #include "xdg-shell-server-protocol.h"
 #include "wayland-server-mock-track.h"
 #include <algorithm>
+#include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -62,6 +63,33 @@ bool g_failEventSourceFd = false;
 void (*g_displayRunHook)(wl_display *, void *) = nullptr;
 void *g_displayRunData = nullptr;
 std::vector<MockInputEvent> g_inputEvents;
+std::vector<MockProtocolError> g_protocolErrors;
+std::vector<MockXdgConfigure> g_xdgConfigures;
+const wl_interface *g_failResourceInterface = nullptr;
+int g_noMemoryCount = 0;
+}
+
+const std::vector<MockProtocolError>& mockProtocolErrors(void) {
+    return g_protocolErrors;
+}
+
+const std::vector<MockXdgConfigure>& mockXdgConfigures(void) {
+    return g_xdgConfigures;
+}
+
+wl_resource *mockResourceForId(wl_client *client, uint32_t id) {
+    for (const auto &entry : g_liveResources) {
+        if (entry.first->client == client && entry.first->id == id) return entry.first;
+    }
+    return nullptr;
+}
+
+void mockFailNextResourceCreate(const wl_interface *interface) {
+    g_failResourceInterface = interface;
+}
+
+int mockNoMemoryCount(void) {
+    return g_noMemoryCount;
 }
 
 const std::vector<MockInputEvent>& mockInputEvents(void) {
@@ -83,6 +111,10 @@ void mockResourceTrackingReset(void) {
     g_displayRunHook = nullptr;
     g_displayRunData = nullptr;
     mockInputEventsReset();
+    g_protocolErrors.clear();
+    g_xdgConfigures.clear();
+    g_failResourceInterface = nullptr;
+    g_noMemoryCount = 0;
 }
 
 int mockBufferReleaseCount(wl_resource *resource) {
@@ -239,6 +271,10 @@ uint32_t wl_display_next_serial(wl_display *display) {
 
 // Resource functions
 wl_resource* wl_resource_create(wl_client *client, const wl_interface *interface, int version, uint32_t id) {
+    if (g_failResourceInterface && g_failResourceInterface == interface) {
+        g_failResourceInterface = nullptr;
+        return nullptr;
+    }
     wl_resource *resource = new wl_resource{};
     g_bufferReleaseCounts.erase(resource);
     resource->client = client;
@@ -301,16 +337,20 @@ wl_client* wl_resource_get_client(wl_resource *resource) {
 }
 
 void wl_resource_post_event(wl_resource *resource, uint32_t opcode, ...) {
-    (void)resource;
-    (void)opcode;
-    // Mock does nothing
+    if (mockResourceIsLive(resource) && resource->interface == &xdg_surface_interface && opcode == 0) {
+        va_list args;
+        va_start(args, opcode);
+        uint32_t serial = va_arg(args, uint32_t);
+        va_end(args);
+        g_xdgConfigures.push_back({resource, serial});
+    }
 }
 
 void wl_resource_post_error(wl_resource *resource, uint32_t code, const char *msg, ...) {
     (void)resource;
     (void)code;
     (void)msg;
-    // Mock does nothing
+    g_protocolErrors.push_back({resource, code});
 }
 
 // Client functions
@@ -618,10 +658,12 @@ int wl_resource_instance_of(wl_resource *resource, const wl_interface *interface
 
 void wl_resource_post_no_memory(wl_resource *resource) {
     (void)resource;
+    ++g_noMemoryCount;
 }
 
 void wl_client_post_no_memory(wl_client *client) {
     (void)client;
+    ++g_noMemoryCount;
 }
 
 // List manipulation functions

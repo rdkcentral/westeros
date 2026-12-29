@@ -5,6 +5,7 @@
  */
 #include <gtest/gtest.h>
 #include <future>
+#include <string>
 #include <thread>
 
 #include "westeros-compositor.cpp"
@@ -1293,4 +1294,652 @@ TEST_F(InputDispatchTest, ResolutionEventsReachRendererInOrderAndResizeOutput)
     EXPECT_EQ(1080, ctx->renderer->outputHeight);
     EXPECT_FALSE(wctx->outputSizeChanged);
     EXPECT_EQ(0, wctx->eventIndex);
+}
+
+class ShellLifecycleTest : public InputDispatchTest,
+                           public testing::WithParamInterface<bool>
+{
+protected:
+    wl_resource *bindShell()
+    {
+        const uint32_t id = nextId++;
+        if (GetParam()) wstXdgShellBind(client, ctx, 3, id);
+        else wstShellBind(client, ctx, 3, id);
+        return mockResourceForId(client, id);
+    }
+
+    void getShellSurface(wl_resource *manager, WstSurface *surface, uint32_t id)
+    {
+        if (GetParam()) wstIXdgGetXdgSurface(client, manager, id, surface->resource);
+        else wstIShellGetShellSurface(client, manager, id, surface->resource);
+    }
+
+    void setTitle(wl_resource *resource, const char *title)
+    {
+        if (GetParam()) wstIXdgShellSurfaceSetTitle(client, resource, title);
+        else wstIShellSurfaceSetTitle(client, resource, title);
+    }
+
+    const struct wl_interface *shellInterface()
+    {
+        return GetParam() ? &xdg_surface_interface : &wl_shell_surface_interface;
+    }
+};
+
+TEST_P(ShellLifecycleTest, ShellDestroyedFirstUnlinksFromSurfaceAndOwnsTitleCopy)
+{
+    auto *manager = bindShell();
+    ASSERT_NE(nullptr, manager);
+    EXPECT_EQ(1u, wl_resource_get_version(manager));
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    getShellSurface(manager, surface, nextId++);
+    ASSERT_EQ(1u, surface->shellSurface.size());
+    auto *shell = surface->shellSurface.front();
+    char title[] = "player";
+    setTitle(shell->resource, title);
+    title[0] = 'X';
+    EXPECT_STREQ("player", shell->title);
+    setTitle(shell->resource, "replacement");
+    EXPECT_STREQ("replacement", shell->title);
+    setTitle(shell->resource, nullptr);
+    EXPECT_EQ(nullptr, shell->title);
+    if (!GetParam())
+    {
+        wstIShellSurfaceSetClass(client, shell->resource, "application");
+        EXPECT_STREQ("application", shell->className);
+        wstIShellSurfaceSetClass(client, shell->resource, "video");
+        EXPECT_STREQ("video", shell->className);
+        wstIShellSurfaceSetClass(client, shell->resource, nullptr);
+        EXPECT_EQ(nullptr, shell->className);
+    }
+    wl_resource_destroy(shell->resource);
+    EXPECT_TRUE(surface->shellSurface.empty());
+    EXPECT_TRUE(mockResourceIsLive(surface->resource));
+    EXPECT_EQ(1, mockResourceDestructorCalls(shellInterface()));
+}
+
+TEST_P(ShellLifecycleTest, ParentSurfaceDestroyDestroysEveryShellResourceOnce)
+{
+    auto *manager = bindShell();
+    ASSERT_NE(nullptr, manager);
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    getShellSurface(manager, surface, nextId++);
+    ASSERT_EQ(1u, surface->shellSurface.size());
+    auto *resource = surface->shellSurface.front()->resource;
+    setTitle(resource, "owned title");
+    if (!GetParam()) wstIShellSurfaceSetClass(client, resource, "owned class");
+    wl_resource_destroy(surface->resource);
+    EXPECT_FALSE(mockResourceIsLive(resource));
+    EXPECT_EQ(1, mockResourceDestructorCalls(shellInterface()));
+    EXPECT_TRUE(ctx->surfaceInfoMap.empty());
+    mockClientDestroyResourcesInIdOrder(client);
+    EXPECT_EQ(1, mockResourceDestructorCalls(shellInterface()));
+}
+
+TEST_P(ShellLifecycleTest, ConflictingCursorRoleRejectsShellWithoutAllocatingResource)
+{
+    auto *manager = bindShell();
+    ASSERT_NE(nullptr, manager);
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    ASSERT_TRUE(wstSurfaceSetRole(surface, "wl_pointer-cursor", manager, WL_DISPLAY_ERROR_INVALID_OBJECT));
+    const uint32_t id = nextId++;
+    const int before = mockResourceLiveCountForClient(client);
+    getShellSurface(manager, surface, id);
+    ASSERT_EQ(1u, mockProtocolErrors().size());
+    EXPECT_EQ(manager, mockProtocolErrors()[0].resource);
+    EXPECT_EQ(static_cast<uint32_t>(WL_DISPLAY_ERROR_INVALID_OBJECT), mockProtocolErrors()[0].code);
+    EXPECT_EQ(nullptr, mockResourceForId(client, id));
+    EXPECT_EQ(before, mockResourceLiveCountForClient(client));
+    EXPECT_TRUE(surface->shellSurface.empty());
+    EXPECT_STREQ("wl_pointer-cursor", surface->roleName);
+}
+
+TEST_P(ShellLifecycleTest, ResourceAllocationFailureReportsNoMemoryWithoutShellReference)
+{
+    auto *manager = bindShell();
+    ASSERT_NE(nullptr, manager);
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    const uint32_t id = nextId++;
+    mockFailNextResourceCreate(shellInterface());
+    getShellSurface(manager, surface, id);
+    EXPECT_EQ(1, mockNoMemoryCount());
+    EXPECT_EQ(nullptr, mockResourceForId(client, id));
+    EXPECT_TRUE(surface->shellSurface.empty());
+    EXPECT_TRUE(mockResourceIsLive(surface->resource));
+}
+
+INSTANTIATE_TEST_SUITE_P(LegacyAndXdg, ShellLifecycleTest, testing::Bool());
+
+TEST_F(InputDispatchTest, XdgRoleDefersKeyboardFocusAndEmbeddedResizeSendsConfigure)
+{
+    const uint32_t managerId = nextId++;
+    wstXdgShellBind(client, ctx, 1, managerId);
+    auto *manager = mockResourceForId(client, managerId);
+    ASSERT_NE(nullptr, manager);
+    EXPECT_TRUE(clientInfo->usesXdgShell);
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    EXPECT_EQ(nullptr, wctx->keyboard->focus);
+    ctx->isEmbedded = true;
+    const uint32_t shellId = nextId++;
+    wstIXdgGetXdgSurface(client, manager, shellId, surface->resource);
+    auto *shell = mockResourceForId(client, shellId);
+    ASSERT_NE(nullptr, shell);
+    EXPECT_EQ(surface, wctx->keyboard->focus);
+    ASSERT_EQ(1u, mockXdgConfigures().size());
+    EXPECT_EQ(shell, mockXdgConfigures()[0].resource);
+    const auto firstSerial = mockXdgConfigures()[0].serial;
+    ASSERT_TRUE(wstOutputInit(ctx));
+    ASSERT_TRUE(WstCompositorSetOutputSize(wctx, 1920, 1080));
+    wstOutputChangeSize(wctx);
+    ASSERT_EQ(2u, mockXdgConfigures().size());
+    EXPECT_EQ(shell, mockXdgConfigures()[1].resource);
+    EXPECT_GT(mockXdgConfigures()[1].serial, firstSerial);
+    wstIXdgShellSurfaceDestroy(client, shell);
+    EXPECT_TRUE(surface->shellSurface.empty());
+    wstIXdgDestroy(client, manager);
+    EXPECT_FALSE(mockResourceIsLive(manager));
+}
+
+TEST_F(WesterosSurfacePathsTest, FailedSurfaceAndFrameResourceCreationLeavesOwnershipIntact)
+{
+    const int before = mockResourceLiveCountForClient(client);
+    mockFailNextResourceCreate(&wl_surface_interface);
+    const uint32_t id = nextId++;
+    wstICompositorCreateSurface(client, compositor, id);
+    EXPECT_EQ(nullptr, mockResourceForId(client, id));
+    EXPECT_EQ(1, mockNoMemoryCount());
+    EXPECT_TRUE(ctx->surfaceMap.empty());
+    EXPECT_TRUE(ctx->surfaceInfoMap.empty());
+    EXPECT_TRUE(ctx->surfaces.empty());
+    EXPECT_EQ(before, mockResourceLiveCountForClient(client));
+
+    auto *surface = createSurface();
+    ASSERT_NE(nullptr, surface);
+    mockFailNextResourceCreate(&wl_callback_interface);
+    wstISurfaceFrame(client, surface->resource, nextId++);
+    EXPECT_EQ(2, mockNoMemoryCount());
+    EXPECT_TRUE(wl_list_empty(&surface->frameCallbackList));
+    EXPECT_TRUE(mockResourceIsLive(surface->resource));
+}
+
+TEST_F(WesterosSurfacePathsTest, VpcResourceFailureDoesNotLinkSurfaceOrContext)
+{
+    auto *surface = createSurface();
+    ASSERT_NE(nullptr, surface);
+    mockFailNextResourceCreate(&wl_vpc_surface_interface);
+    wstIVpcGetVpcSurface(client, nullptr, nextId++, surface->resource);
+    EXPECT_EQ(1, mockNoMemoryCount());
+    EXPECT_EQ(nullptr, surface->vpcSurface);
+    EXPECT_TRUE(ctx->vpcSurfaces.empty());
+}
+
+TEST_F(WesterosSurfacePathsTest, CompositorBindingReportsConnectAndDisconnectAndReleasesClientInfo)
+{
+    std::vector<int> statuses;
+    wctx->clientStatusCB = [](WstCompositor *, int status, int pid, int detail, void *data) {
+        EXPECT_EQ(1000, pid);
+        EXPECT_EQ(0, detail);
+        static_cast<std::vector<int>*>(data)->push_back(status);
+    };
+    wctx->clientStatusUserData = &statuses;
+    const uint32_t id = nextId++;
+    wctx->clientCommit = true;
+    wstCompositorBind(client, ctx, 9, id);
+    auto *binding = mockResourceForId(client, id);
+    ASSERT_NE(nullptr, binding);
+    EXPECT_EQ(3u, wl_resource_get_version(binding));
+    EXPECT_FALSE(wctx->clientCommit);
+    EXPECT_EQ((std::vector<int>{WstClient_connected}), statuses);
+    ctx->compositorReady = true;
+    wctx->clientCommit = true;
+    wctx->clientCommitPid = 1000;
+    wl_resource_destroy(binding);
+    // The production binding destructor frees the client-info object.
+    clientInfo = nullptr;
+    ctx->compositorReady = false;
+    wctx->clientStatusCB = nullptr;
+    wctx->clientStatusUserData = nullptr;
+    EXPECT_EQ((std::vector<int>{WstClient_connected, WstClient_disconnected}), statuses);
+    EXPECT_FALSE(wctx->clientCommit);
+    EXPECT_EQ(0, wctx->clientCommitPid);
+    EXPECT_EQ(0u, ctx->clientInfoMap.count(client));
+}
+
+TEST_F(WesterosSurfacePathsTest, CompositorBindAllocationFailureDoesNotNotifyConnected)
+{
+    int connected = 0;
+    wctx->clientStatusCB = [](WstCompositor *, int, int, int, void *data) { ++*static_cast<int*>(data); };
+    wctx->clientStatusUserData = &connected;
+    const uint32_t id = nextId++;
+    mockFailNextResourceCreate(&wl_compositor_interface);
+    wstCompositorBind(client, ctx, 3, id);
+    EXPECT_EQ(1, mockNoMemoryCount());
+    EXPECT_EQ(nullptr, mockResourceForId(client, id));
+    EXPECT_EQ(0, connected);
+    wctx->clientStatusCB = nullptr;
+    wctx->clientStatusUserData = nullptr;
+}
+
+class KeymapOwnershipTest : public WesterosSurfacePathsTest
+{
+protected:
+    void TearDown() override
+    {
+        if (wctx) wstTerminateKeymap(wctx);
+        WesterosSurfacePathsTest::TearDown();
+    }
+};
+
+TEST_F(KeymapOwnershipTest, KeymapIsReadOnlyMappedAndItsTemporaryFileIsRemovedOnTermination)
+{
+    ASSERT_TRUE(wstInitializeKeymap(wctx));
+    ASSERT_GE(ctx->xkbKeymapFd, 0);
+    ASSERT_NE(nullptr, ctx->xkbKeymapArea);
+    ASSERT_NE(MAP_FAILED, ctx->xkbKeymapArea);
+    EXPECT_EQ(WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, ctx->xkbKeymapFormat);
+    EXPECT_EQ(O_RDONLY, fcntl(ctx->xkbKeymapFd, F_GETFL) & O_ACCMODE);
+    EXPECT_NE(0, fcntl(ctx->xkbKeymapFd, F_GETFD) & FD_CLOEXEC);
+    EXPECT_EQ(ctx->xkbKeymapSize, strlen(ctx->xkbKeymapArea) + 1);
+    std::vector<char> contents(ctx->xkbKeymapSize);
+    ASSERT_EQ(static_cast<ssize_t>(contents.size()),
+              pread(ctx->xkbKeymapFd, contents.data(), contents.size(), 0));
+    EXPECT_EQ(0, memcmp(contents.data(), ctx->xkbKeymapArea, contents.size()));
+    EXPECT_EQ(-1, write(ctx->xkbKeymapFd, "x", 1));
+    EXPECT_EQ(EBADF, errno);
+
+    const int fd = ctx->xkbKeymapFd;
+    char procPath[64], filePath[256];
+    snprintf(procPath, sizeof(procPath), "/proc/self/fd/%d", fd);
+    const ssize_t length = readlink(procPath, filePath, sizeof(filePath) - 1);
+    ASSERT_GT(length, 0);
+    filePath[length] = '\0';
+    EXPECT_EQ(0, access(filePath, F_OK));
+    wstTerminateKeymap(wctx);
+    EXPECT_EQ(nullptr, ctx->xkbCtx);
+    EXPECT_EQ(nullptr, ctx->xkbKeymap);
+    EXPECT_EQ(nullptr, ctx->xkbKeymapArea);
+    EXPECT_EQ(-1, ctx->xkbKeymapFd);
+    EXPECT_EQ(-1, fcntl(fd, F_GETFD));
+    EXPECT_EQ(EBADF, errno);
+    EXPECT_EQ(-1, access(filePath, F_OK));
+    EXPECT_EQ(ENOENT, errno);
+}
+
+TEST_F(InputDispatchTest, NestedOutputUpdatesGeometryModeScaleAndEmbeddedMasterDetection)
+{
+    ASSERT_TRUE(wstOutputInit(ctx));
+    ctx->nestedListener.outputHandleGeometry(ctx, 10, 20, 600, 340, 2,
+                                            "upstream", "embedded-master", 1);
+    EXPECT_EQ(10, ctx->output->x);
+    EXPECT_EQ(20, ctx->output->y);
+    EXPECT_EQ(600, ctx->output->mmWidth);
+    EXPECT_EQ(340, ctx->output->mmHeight);
+    EXPECT_EQ(2, ctx->output->subPixel);
+    EXPECT_EQ(1, ctx->output->transform);
+    EXPECT_STREQ("upstream", ctx->output->make);
+    EXPECT_STREQ("embedded-master", ctx->output->model);
+    EXPECT_TRUE(ctx->hasEmbeddedMaster);
+    // A second geometry event replaces the previously owned strings.
+    ctx->nestedListener.outputHandleGeometry(ctx, 0, 0, 500, 300, 1, "other", "monitor", 0);
+    EXPECT_STREQ("other", ctx->output->make);
+    EXPECT_STREQ("monitor", ctx->output->model);
+    ctx->nestedListener.outputHandleMode(ctx, WL_OUTPUT_MODE_CURRENT, 1920, 1080, 60000);
+    ctx->nestedListener.outputHandleScale(ctx, 2);
+    EXPECT_EQ(1920, wctx->outputWidth);
+    EXPECT_EQ(1080, wctx->outputHeight);
+    EXPECT_EQ(60000, ctx->output->refreshRate);
+    EXPECT_EQ(2, ctx->output->currentScale);
+    EXPECT_TRUE(wctx->outputSizeChanged);
+    wstCompositorProcessEvents(wctx);
+    EXPECT_EQ(1920, ctx->renderer->outputWidth);
+    EXPECT_EQ(1080, ctx->renderer->outputHeight);
+    EXPECT_FALSE(wctx->outputSizeChanged);
+}
+
+namespace {
+struct NestedObservation
+{
+    std::vector<std::vector<int64_t>> events;
+    std::string make, model;
+    wl_array *keys = nullptr;
+};
+}
+
+TEST_F(InputDispatchTest, CustomOutputListenerReceivesPayloadWithoutUpdatingLocalOutput)
+{
+    ASSERT_TRUE(wstOutputInit(ctx));
+    const int originalX = ctx->output->x;
+    const int originalWidth = wctx->outputWidth;
+    const int originalScale = ctx->output->currentScale;
+    NestedObservation observed;
+    WstOutputNestedListener listener{};
+    listener.outputHandleGeometry = [](void *data, int32_t x, int32_t y, int32_t w,
+            int32_t h, int32_t subpixel, const char *make, const char *model, int32_t transform) {
+        auto *o = static_cast<NestedObservation*>(data);
+        o->events.push_back({x, y, w, h, subpixel, transform});
+        o->make = make;
+        o->model = model;
+    };
+    listener.outputHandleMode = [](void *data, uint32_t flags, int32_t w, int32_t h, int32_t rate) {
+        static_cast<NestedObservation*>(data)->events.push_back({flags, w, h, rate});
+    };
+    listener.outputHandleScale = [](void *data, int32_t scale) {
+        static_cast<NestedObservation*>(data)->events.push_back({scale});
+    };
+    listener.outputHandleDone = [](void *data) {
+        static_cast<NestedObservation*>(data)->events.push_back({});
+    };
+    ctx->isNested = true;
+    ASSERT_TRUE(WstCompositorSetOutputNestedListener(wctx, &listener, &observed));
+    ctx->nestedListener.outputHandleGeometry(ctx, 5, 6, 700, 400, 2, "maker", "model", 3);
+    ctx->nestedListener.outputHandleMode(ctx, 1, 1920, 1080, 50000);
+    ctx->nestedListener.outputHandleScale(ctx, 3);
+    ctx->nestedListener.outputHandleDone(ctx);
+    EXPECT_TRUE(WstCompositorSetOutputNestedListener(wctx, nullptr, nullptr));
+    ctx->isNested = false;
+    EXPECT_EQ((std::vector<std::vector<int64_t>>{{5,6,700,400,2,3}, {1,1920,1080,50000}, {3}, {}}),
+              observed.events);
+    EXPECT_EQ("maker", observed.make);
+    EXPECT_EQ("model", observed.model);
+    EXPECT_EQ(originalX, ctx->output->x);
+    EXPECT_EQ(originalWidth, wctx->outputWidth);
+    EXPECT_EQ(originalScale, ctx->output->currentScale);
+}
+
+TEST_F(InputDispatchTest, NestedKeyboardEnterCopiesKeysAndRepeatSettingsWithoutAliasing)
+{
+    uint32_t keys[] = {30, 42};
+    wl_array incoming{sizeof(keys), sizeof(keys), keys};
+    ctx->nestedListener.keyboardHandleEnter(ctx, &incoming);
+    ASSERT_EQ(sizeof(keys), wctx->keyboard->keys.size);
+    ASSERT_NE(nullptr, wctx->keyboard->keys.data);
+    EXPECT_NE(incoming.data, wctx->keyboard->keys.data);
+    keys[0] = 99;
+    auto *copied = static_cast<uint32_t*>(wctx->keyboard->keys.data);
+    EXPECT_EQ(30u, copied[0]);
+    EXPECT_EQ(42u, copied[1]);
+    ctx->nestedListener.keyboardHandleRepeatInfo(ctx, 25, 500);
+    EXPECT_EQ(25, ctx->seat->keyRepeatRate);
+    EXPECT_EQ(500, ctx->seat->keyRepeatDelay);
+}
+
+TEST_F(InputDispatchTest, CustomKeyboardListenerInterceptsEventsInsteadOfQueuing)
+{
+    NestedObservation observed;
+    WstKeyboardNestedListener listener{};
+    listener.keyboardHandleKeyMap = [](void *data, uint32_t format, int fd, uint32_t size) {
+        static_cast<NestedObservation*>(data)->events.push_back({format, fd, size});
+    };
+    listener.keyboardHandleEnter = [](void *data, wl_array *keys) {
+        static_cast<NestedObservation*>(data)->keys = keys;
+    };
+    listener.keyboardHandleLeave = [](void *data) {
+        static_cast<NestedObservation*>(data)->events.push_back({});
+    };
+    listener.keyboardHandleKey = [](void *data, uint32_t time, uint32_t key, uint32_t state) {
+        static_cast<NestedObservation*>(data)->events.push_back({time, key, state});
+    };
+    listener.keyboardHandleModifiers = [](void *data, uint32_t d, uint32_t l, uint32_t locked, uint32_t group) {
+        static_cast<NestedObservation*>(data)->events.push_back({d, l, locked, group});
+    };
+    listener.keyboardHandleRepeatInfo = [](void *data, int32_t rate, int32_t delay) {
+        static_cast<NestedObservation*>(data)->events.push_back({rate, delay});
+    };
+    ctx->finishFrameFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    ASSERT_GE(ctx->finishFrameFd, 0);
+    ctx->isNested = true;
+    ASSERT_TRUE(WstCompositorSetKeyboardNestedListener(wctx, &listener, &observed));
+    wl_array keys{};
+    ctx->nestedListener.keyboardHandleKeyMap(ctx, 1, ctx->finishFrameFd, 128);
+    ctx->nestedListener.keyboardHandleEnter(ctx, &keys);
+    ctx->nestedListener.keyboardHandleKey(ctx, 123, 30, 1);
+    ctx->nestedListener.keyboardHandleModifiers(ctx, 1, 2, 4, 3);
+    ctx->nestedListener.keyboardHandleRepeatInfo(ctx, 25, 500);
+    ctx->nestedListener.keyboardHandleLeave(ctx);
+    EXPECT_TRUE(WstCompositorSetKeyboardNestedListener(wctx, nullptr, nullptr));
+    ctx->isNested = false;
+    EXPECT_EQ((std::vector<std::vector<int64_t>>{
+        {1,ctx->finishFrameFd,128}, {123,30,1}, {1,2,4,3}, {25,500}, {}}), observed.events);
+    EXPECT_EQ(&keys, observed.keys);
+    EXPECT_EQ(1u, ctx->xkbKeymapFormat);
+    EXPECT_EQ(128u, ctx->xkbKeymapSize);
+    EXPECT_EQ(ctx->finishFrameFd, ctx->xkbKeymapFd);
+    ctx->xkbKeymapFd = -1; // finishFrameFd owns the descriptor in this fixture.
+    EXPECT_EQ(0, wctx->eventIndex);
+    EXPECT_TRUE(mockInputEvents().empty());
+}
+
+TEST_F(InputDispatchTest, CustomPointerListenerPreservesFixedPointCoordinatesAndAxis)
+{
+    NestedObservation observed;
+    WstPointerNestedListener listener{};
+    listener.pointerHandleEnter = [](void *data, wl_fixed_t x, wl_fixed_t y) {
+        static_cast<NestedObservation*>(data)->events.push_back({x, y});
+    };
+    listener.pointerHandleMotion = [](void *data, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+        static_cast<NestedObservation*>(data)->events.push_back({time, x, y});
+    };
+    listener.pointerHandleButton = [](void *data, uint32_t time, uint32_t button, uint32_t state) {
+        static_cast<NestedObservation*>(data)->events.push_back({time, button, state});
+    };
+    listener.pointerHandleAxis = [](void *data, uint32_t time, uint32_t axis, wl_fixed_t value) {
+        static_cast<NestedObservation*>(data)->events.push_back({time, axis, value});
+    };
+    listener.pointerHandleLeave = [](void *data) {
+        static_cast<NestedObservation*>(data)->events.push_back({});
+    };
+    ctx->isNested = true;
+    ASSERT_TRUE(WstCompositorSetPointerNestedListener(wctx, &listener, &observed));
+    ctx->nestedListener.pointerHandleEnter(ctx, nullptr, 384, 640);
+    ctx->nestedListener.pointerHandleMotion(ctx, 10, 448, 704);
+    ctx->nestedListener.pointerHandleButton(ctx, 11, 272, 1);
+    ctx->nestedListener.pointerHandleAxis(ctx, 12, 0, -128);
+    ctx->nestedListener.pointerHandleLeave(ctx, nullptr);
+    EXPECT_TRUE(WstCompositorSetPointerNestedListener(wctx, nullptr, nullptr));
+    ctx->isNested = false;
+    EXPECT_EQ((std::vector<std::vector<int64_t>>{
+        {384,640}, {10,448,704}, {11,272,1}, {12,0,-128}, {}}), observed.events);
+    EXPECT_EQ(0, wctx->eventIndex);
+    EXPECT_TRUE(mockInputEvents().empty());
+}
+
+TEST_F(InputDispatchTest, CustomTouchListenerInterceptsEntireGesture)
+{
+    NestedObservation observed;
+    WstTouchNestedListener listener{};
+    listener.touchHandleDown = [](void *data, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+        static_cast<NestedObservation*>(data)->events.push_back({time, id, x, y});
+    };
+    listener.touchHandleMotion = listener.touchHandleDown;
+    listener.touchHandleUp = [](void *data, uint32_t time, int32_t id) {
+        static_cast<NestedObservation*>(data)->events.push_back({time, id});
+    };
+    listener.touchHandleFrame = [](void *data) {
+        static_cast<NestedObservation*>(data)->events.push_back({});
+    };
+    // Unlike the other listener types, touch has no public registration API.
+    ctx->touchNestedListener = &listener;
+    ctx->touchNestedListenerUserData = &observed;
+    ctx->nestedListener.touchHandleDown(ctx, nullptr, 10, 7, 384, 640);
+    ctx->nestedListener.touchHandleMotion(ctx, 11, 7, 448, 704);
+    ctx->nestedListener.touchHandleUp(ctx, 12, 7);
+    ctx->nestedListener.touchHandleFrame(ctx);
+    ctx->touchNestedListener = nullptr;
+    ctx->touchNestedListenerUserData = nullptr;
+    EXPECT_EQ((std::vector<std::vector<int64_t>>{
+        {10,7,384,640}, {11,7,448,704}, {12,7}, {}}), observed.events);
+    EXPECT_EQ(0, wctx->eventIndex);
+    EXPECT_TRUE(mockInputEvents().empty());
+}
+
+TEST_F(InputDispatchTest, DefaultNestedPointerCallbacksQueueAndTranslateIntoLocalCoordinates)
+{
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    mockInputEventsReset();
+    ctx->isNested = true;
+    ctx->nestedListener.pointerHandleEnter(ctx, nullptr, wl_fixed_from_int(40), wl_fixed_from_int(60));
+    ctx->nestedListener.pointerHandleMotion(ctx, 100, wl_fixed_from_int(45), wl_fixed_from_int(65));
+    ctx->nestedListener.pointerHandleLeave(ctx, nullptr);
+    EXPECT_EQ(3, wctx->eventIndex);
+    EXPECT_TRUE(mockInputEvents().empty());
+    wstCompositorProcessEvents(wctx);
+    ctx->isNested = false;
+    const auto &sent = mockInputEvents();
+    ASSERT_EQ(3u, sent.size());
+    EXPECT_EQ(MockInputEventType::PointerEnter, sent[0].type);
+    EXPECT_EQ(surface->resource, sent[0].surface);
+    EXPECT_EQ((std::vector<int64_t>{30*256,40*256}), sent[0].values);
+    EXPECT_EQ(MockInputEventType::PointerMotion, sent[1].type);
+    ASSERT_EQ(3u, sent[1].values.size());
+    EXPECT_EQ(35*256, sent[1].values[1]);
+    EXPECT_EQ(45*256, sent[1].values[2]);
+    EXPECT_EQ(MockInputEventType::PointerLeave, sent[2].type);
+    EXPECT_EQ(nullptr, wctx->pointer->focus);
+}
+
+TEST_F(InputDispatchTest, DefaultNestedTouchCallbacksQueueGestureWithOriginalTimeAndId)
+{
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    mockInputEventsReset();
+    ctx->isNested = true;
+    ctx->nestedListener.touchHandleDown(ctx, nullptr, 100, 3, wl_fixed_from_int(40), wl_fixed_from_int(60));
+    ctx->nestedListener.touchHandleMotion(ctx, 101, 3, wl_fixed_from_int(45), wl_fixed_from_int(65));
+    ctx->nestedListener.touchHandleUp(ctx, 102, 3);
+    ctx->nestedListener.touchHandleFrame(ctx);
+    EXPECT_EQ(4, wctx->eventIndex);
+    EXPECT_TRUE(mockInputEvents().empty());
+    wstCompositorProcessEvents(wctx);
+    ctx->isNested = false;
+    const auto &sent = mockInputEvents();
+    ASSERT_EQ(4u, sent.size());
+    EXPECT_EQ(MockInputEventType::TouchDown, sent[0].type);
+    EXPECT_EQ(surface->resource, sent[0].surface);
+    EXPECT_EQ((std::vector<int64_t>{100,3,30*256,40*256}), sent[0].values);
+    EXPECT_EQ(MockInputEventType::TouchMotion, sent[1].type);
+    EXPECT_EQ((std::vector<int64_t>{101,3,35*256,45*256}), sent[1].values);
+    EXPECT_EQ(MockInputEventType::TouchUp, sent[2].type);
+    EXPECT_EQ((std::vector<int64_t>{102,3}), sent[2].values);
+    EXPECT_EQ(MockInputEventType::TouchFrame, sent[3].type);
+}
+
+TEST_F(WesterosSurfacePathsTest, NestedVpcBridgeUpdatesOnlyMatchingSurfaceAndSchedulesRepaint)
+{
+    auto *first = createSurface();
+    auto *second = createSurface();
+    ASSERT_NE(nullptr, first);
+    ASSERT_NE(nullptr, second);
+    wstIVpcGetVpcSurface(client, nullptr, nextId++, first->resource);
+    wstIVpcGetVpcSurface(client, nullptr, nextId++, second->resource);
+    ASSERT_NE(nullptr, first->vpcSurface);
+    ASSERT_NE(nullptr, second->vpcSurface);
+    wl_surface nestedA{}, nestedB{}, unknown{};
+    first->surfaceNested = &nestedA;
+    second->surfaceNested = &nestedB;
+    ctx->hasVpcBridge = true;
+    ctx->needRepaint = false;
+    ctx->nestedListener.vpcVideoXformChange(ctx, &unknown, 1, 2, 3, 4, 5, 6, 1920, 1080);
+    EXPECT_FALSE(ctx->needRepaint);
+    ctx->nestedListener.vpcVideoPathChange(ctx, &nestedB, WL_VPC_SURFACE_PATHWAY_GRAPHICS);
+    ctx->nestedListener.vpcVideoXformChange(ctx, &nestedB, 10, 20, 3, 2, 5, 4, 1920, 1080);
+    // These proxy identities are borrowed by the test, not owned by a connection.
+    first->surfaceNested = second->surfaceNested = nullptr;
+    ctx->hasVpcBridge = false;
+    EXPECT_TRUE(ctx->needRepaint);
+    EXPECT_TRUE(first->vpcSurface->useHWPathVpcBridge);
+    EXPECT_FALSE(second->vpcSurface->useHWPathVpcBridge);
+    EXPECT_EQ(0, first->vpcSurface->xTransVpcBridge);
+    auto *vpc = second->vpcSurface;
+    EXPECT_EQ(10, vpc->xTransVpcBridge);
+    EXPECT_EQ(20, vpc->yTransVpcBridge);
+    EXPECT_EQ(3, vpc->xScaleNumVpcBridge);
+    EXPECT_EQ(2, vpc->xScaleDenomVpcBridge);
+    EXPECT_EQ(5, vpc->yScaleNumVpcBridge);
+    EXPECT_EQ(4, vpc->yScaleDenomVpcBridge);
+    EXPECT_EQ(1920, vpc->outputWidthVpcBridge);
+    EXPECT_EQ(1080, vpc->outputHeightVpcBridge);
+}
+
+class StartupGlobalFailureTest : public WesterosStartupPathsTest,
+                                public testing::WithParamInterface<const struct wl_interface*>
+{
+};
+
+TEST_P(StartupGlobalFailureTest, AbortsBeforeEventLoopAndReleasesPartialInitialization)
+{
+    bool entered = false;
+    mockDisplayRunHook([](wl_display *, void *data) { *static_cast<bool*>(data) = true; }, &entered);
+    mockFailNextGlobalCreate(GetParam());
+    wstCompositorThread(wctx);
+    EXPECT_TRUE(ctx->compositorAborted);
+    EXPECT_FALSE(ctx->compositorReady);
+    EXPECT_FALSE(entered);
+    EXPECT_EQ(nullptr, ctx->displayTimer);
+    EXPECT_EQ(nullptr, ctx->finishFrameSource);
+    EXPECT_EQ(-1, ctx->finishFrameFd);
+    ctx->compositorThreadStarted = false;
+    pthread_mutex_lock(&ctx->mutex);
+    wstCompositorReleaseResources(ctx);
+    pthread_mutex_unlock(&ctx->mutex);
+    EXPECT_EQ(nullptr, ctx->display);
+    EXPECT_EQ(nullptr, ctx->output);
+    EXPECT_EQ(nullptr, ctx->seat);
+    EXPECT_EQ(nullptr, ctx->renderer);
+    EXPECT_EQ(nullptr, wctx->keyboard);
+    EXPECT_EQ(nullptr, wctx->pointer);
+    EXPECT_EQ(nullptr, wctx->touch);
+}
+
+INSTANTIATE_TEST_SUITE_P(RequiredGlobals, StartupGlobalFailureTest,
+    testing::Values(&wl_compositor_interface, &wl_shell_interface, &xdg_wm_base_interface,
+                    &wl_vpc_interface, &wl_seat_interface));
+
+TEST_F(EmbeddedCompositionTest, UnboundClientCallbackRoutesBindingToMatchingVirtualCompositor)
+{
+    auto *virt = WstCompositorCreateVirtualEmbedded(wctx);
+    ASSERT_NE(nullptr, virt);
+    struct State { WstCompositor *virt; int calls; } state{virt, 0};
+    ctx->unboundClientCB = [](WstCompositor *, int pid, void *data) {
+        auto *state = static_cast<State*>(data);
+        ++state->calls;
+        state->virt->clientPid = pid;
+    };
+    ctx->unboundClientUserData = &state;
+    const uint32_t id = nextId++;
+    wstCompositorBind(client, ctx, 3, id);
+    ctx->unboundClientCB = nullptr;
+    ctx->unboundClientUserData = nullptr;
+    auto *binding = mockResourceForId(client, id);
+    ASSERT_NE(nullptr, binding);
+    EXPECT_EQ(1, state.calls);
+    EXPECT_EQ(1000, virt->clientPid);
+    EXPECT_EQ(virt, clientInfo->wctx);
+    EXPECT_EQ(virt, wstGetCompositorFromClient(ctx, client));
+    EXPECT_TRUE(WstCompositorStart(virt));
+    wl_resource_destroy(binding);
+    clientInfo = nullptr;
+    EXPECT_EQ(0u, ctx->clientInfoMap.count(client));
+}
+
+TEST_F(WesterosSurfacePathsTest, ShellAndXdgBindingFailuresDoNotRegisterResources)
+{
+    const int before = mockResourceLiveCountForClient(client);
+    mockFailNextResourceCreate(&wl_shell_interface);
+    const uint32_t shellId = nextId++;
+    wstShellBind(client, ctx, 1, shellId);
+    EXPECT_EQ(nullptr, mockResourceForId(client, shellId));
+    EXPECT_EQ(1, mockNoMemoryCount());
+    mockFailNextResourceCreate(&xdg_wm_base_interface);
+    const uint32_t xdgId = nextId++;
+    wstXdgShellBind(client, ctx, 1, xdgId);
+    EXPECT_EQ(nullptr, mockResourceForId(client, xdgId));
+    EXPECT_EQ(2, mockNoMemoryCount());
+    EXPECT_FALSE(clientInfo->usesXdgShell);
+    EXPECT_EQ(before, mockResourceLiveCountForClient(client));
 }

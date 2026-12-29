@@ -42,6 +42,20 @@ struct MockInputEvent {
 const std::vector<MockInputEvent>& mockInputEvents(void);
 void mockInputEventsReset(void);
 
+struct MockProtocolError {
+    struct wl_resource *resource;
+    uint32_t code;
+};
+struct MockXdgConfigure {
+    struct wl_resource *resource;
+    uint32_t serial;
+};
+const std::vector<MockProtocolError>& mockProtocolErrors(void);
+const std::vector<MockXdgConfigure>& mockXdgConfigures(void);
+struct wl_resource *mockResourceForId(struct wl_client *client, uint32_t id);
+void mockFailNextResourceCreate(const struct wl_interface *interface);
+int mockNoMemoryCount(void);
+
 // Reset the destructor, invalid-destroy and send_done counters. Live resource
 // tracking is not reset.
 void mockResourceTrackingReset(void);
