@@ -406,6 +406,55 @@ if(GTest_FOUND OR GTEST_FOUND)
         LABELS "L1;WesterosMain;Component"
     )
 
+    # Compile each real renderer in its own executable with hardware-free mocks.
+    find_path(WESTEROS_RENDERER_EGL_INCLUDE_DIR EGL/egl.h HINTS ${EGL_INCLUDE_DIRS})
+    find_path(WESTEROS_RENDERER_GLES_INCLUDE_DIR GLES2/gl2.h HINTS ${GLES_INCLUDE_DIRS})
+    if(NOT WESTEROS_RENDERER_EGL_INCLUDE_DIR OR NOT WESTEROS_RENDERER_GLES_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "Renderer L1 tests require EGL/GLES development headers. "
+            "On Ubuntu install libegl1-mesa-dev and libgles2-mesa-dev.")
+    endif()
+    foreach(renderer_kind IN ITEMS gl embedded)
+        set(renderer_target "test_westeros_render_${renderer_kind}_l1")
+        add_executable(${renderer_target}
+            ${WESTEROS_MAIN_TEST_DIR}/westeros_renderer_test.cpp
+            ${WESTEROS_MAIN_MOCK_DIR}/renderer-graphics-mock.cpp
+        )
+        target_include_directories(${renderer_target} PRIVATE
+            ${WESTEROS_MAIN_MOCK_DIR}
+            ${WESTEROS_MAIN_SRC_ROOT}
+            ${WESTEROS_RENDERER_EGL_INCLUDE_DIR}
+            ${WESTEROS_RENDERER_GLES_INCLUDE_DIR}
+            ${WAYLAND_INCLUDE_DIRS}
+        )
+        target_compile_definitions(${renderer_target} PRIVATE
+            UNIT_TEST WESTEROS_HAVE_WAYLAND_EGL
+        )
+        if(renderer_kind STREQUAL "embedded")
+            target_compile_definitions(${renderer_target} PRIVATE TEST_EMBEDDED_RENDERER)
+            set(renderer_test_name WesterosRenderEmbeddedL1Tests)
+        else()
+            set(renderer_test_name WesterosRenderGLL1Tests)
+        endif()
+        target_compile_options(${renderer_target} PRIVATE
+            -Wno-error -Wno-c++20-extensions -Wno-unused-function
+            -Wno-unused-parameter -Wno-unused-variable
+        )
+        target_link_libraries(${renderer_target} PRIVATE
+            GTest::gtest GTest::gtest_main ${CMAKE_DL_LIBS}
+        )
+        target_link_options(${renderer_target} PRIVATE -Wl,--wrap=gettimeofday)
+        if(ENABLE_COVERAGE)
+            target_compile_options(${renderer_target} PRIVATE --coverage -fprofile-arcs -ftest-coverage)
+            target_link_options(${renderer_target} PRIVATE --coverage)
+        endif()
+        add_test(NAME ${renderer_test_name} COMMAND ${renderer_target})
+        set_tests_properties(${renderer_test_name} PROPERTIES
+            TIMEOUT 60
+            LABELS "L1;WesterosMain;Renderer;Component"
+        )
+    endforeach()
+
     # Westeros explicit-sync buffer_release L1 tests. Builds the compositor with
     # ENABLE_LEXPSYNCPROTOCOL, as on device, so westeros-linux-expsync.cpp is
     # included into westeros-compositor.cpp. The explicit-sync protocol mocks

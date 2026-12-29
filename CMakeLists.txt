@@ -248,7 +248,7 @@ if(ENABLE_COVERAGE)
         add_custom_target(coverage-westeros-main
             COMMAND ${LCOV_PATH} --directory L1/westeros-main --zerocounters
             COMMAND ${CMAKE_CTEST_COMMAND} -L "WesterosMain" --output-on-failure
-            COMMAND ${LCOV_PATH} --directory L1/westeros-main --capture --include '*/westeros-compositor.cpp' --include '*/westeros-render.cpp' --include '*/westeros-nested.cpp' --output-file coverage_westeros_main_filtered.info --rc branch_coverage=1
+            COMMAND ${LCOV_PATH} --directory L1/westeros-main --capture --include '*/westeros-compositor.cpp' --include '*/westeros-render.cpp' --include '*/westeros-nested.cpp' --include '*/westeros-render-gl.cpp' --include '*/westeros-render-embedded.cpp' --output-file coverage_westeros_main_filtered.info --rc branch_coverage=1
             COMMAND ${GENHTML_PATH} -o coverage_html_westeros_main coverage_westeros_main_filtered.info --title "Westeros Main Coverage" --legend --branch-coverage
             COMMAND ${LCOV_PATH} --list coverage_westeros_main_filtered.info
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
@@ -352,6 +352,8 @@ if(TARGET coverage)
             test_westeros_invalidate_l1
             test_westeros_vpc_eventqueue_l1
             test_westeros_surface_paths_l1
+	    test_westeros_render_gl_l1
+            test_westeros_render_embedded_l1
             test_westeros_expsync_release_l1
             test_simpleshell_l1
             test_simplebuffer_l1
@@ -368,6 +370,7 @@ if(TARGET coverage-westeros-main)
             test_westeros_main_l1 test_westeros_nested_l1
             test_westeros_frame_callback_l1 test_westeros_invalidate_l1
             test_westeros_vpc_eventqueue_l1 test_westeros_surface_paths_l1
+	    test_westeros_render_gl_l1 test_westeros_render_embedded_l1
             test_westeros_expsync_release_l1)
         if(TARGET ${test_target})
             add_dependencies(coverage-westeros-main ${test_target})
