@@ -23,6 +23,24 @@
 #define WESTEROS_L1_MAIN_WAYLAND_SERVER_MOCK_TRACK_H
 
 #include "wayland-server.h"
+#include <vector>
+
+enum class MockInputEventType {
+    KeyboardEnter, KeyboardLeave, Key, Modifiers,
+    PointerEnter, PointerLeave, PointerMotion, PointerButton,
+    TouchDown, TouchUp, TouchMotion, TouchFrame
+};
+
+struct MockInputEvent {
+    MockInputEventType type;
+    struct wl_resource *resource;
+    struct wl_resource *surface;
+    // Protocol payload in argument order, excluding serial and surface.
+    std::vector<int64_t> values;
+};
+
+const std::vector<MockInputEvent>& mockInputEvents(void);
+void mockInputEventsReset(void);
 
 // Reset the destructor, invalid-destroy and send_done counters. Live resource
 // tracking is not reset.

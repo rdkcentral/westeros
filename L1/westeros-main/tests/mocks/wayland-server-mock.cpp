@@ -61,6 +61,15 @@ const wl_interface *g_failGlobalInterface = nullptr;
 bool g_failEventSourceFd = false;
 void (*g_displayRunHook)(wl_display *, void *) = nullptr;
 void *g_displayRunData = nullptr;
+std::vector<MockInputEvent> g_inputEvents;
+}
+
+const std::vector<MockInputEvent>& mockInputEvents(void) {
+    return g_inputEvents;
+}
+
+void mockInputEventsReset(void) {
+    g_inputEvents.clear();
 }
 
 void mockResourceTrackingReset(void) {
@@ -73,6 +82,7 @@ void mockResourceTrackingReset(void) {
     g_failEventSourceFd = false;
     g_displayRunHook = nullptr;
     g_displayRunData = nullptr;
+    mockInputEventsReset();
 }
 
 int mockBufferReleaseCount(wl_resource *resource) {
@@ -616,9 +626,12 @@ void wl_client_post_no_memory(wl_client *client) {
 
 // List manipulation functions
 void wl_list_insert_list(wl_list *list, wl_list *other) {
-    (void)list;
-    (void)other;
-    // Mock implementation - does nothing
+    if (wl_list_empty(other)) return;
+    other->next->prev = list;
+    other->prev->next = list->next;
+    list->next->prev = other->prev;
+    list->next = other->next;
+    // As in libwayland, the caller reinitializes the source head after splicing.
 }
 
 // Protocol interface declarations (these need to be defined somewhere)
@@ -656,18 +669,23 @@ void wl_keyboard_send_keymap(wl_resource *resource, uint32_t format, int32_t fd,
 
 void wl_keyboard_send_enter(wl_resource *resource, uint32_t serial, wl_resource *surface, wl_array *keys) {
     (void)resource; (void)serial; (void)surface; (void)keys;
+    g_inputEvents.push_back({MockInputEventType::KeyboardEnter, resource, surface, {}});
 }
 
 void wl_keyboard_send_leave(wl_resource *resource, uint32_t serial, wl_resource *surface) {
     (void)resource; (void)serial; (void)surface;
+    g_inputEvents.push_back({MockInputEventType::KeyboardLeave, resource, surface, {}});
 }
 
 void wl_keyboard_send_key(wl_resource *resource, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
     (void)resource; (void)serial; (void)time; (void)key; (void)state;
+    g_inputEvents.push_back({MockInputEventType::Key, resource, nullptr, {time, key, state}});
 }
 
 void wl_keyboard_send_modifiers(wl_resource *resource, uint32_t serial, uint32_t mods_depressed, uint32_t mods_latched, uint32_t mods_locked, uint32_t group) {
     (void)resource; (void)serial; (void)mods_depressed; (void)mods_latched; (void)mods_locked; (void)group;
+    g_inputEvents.push_back({MockInputEventType::Modifiers, resource, nullptr,
+                            {mods_depressed, mods_latched, mods_locked, group}});
 }
 
 void wl_keyboard_send_repeat_info(wl_resource *resource, int32_t rate, int32_t delay) {
@@ -676,34 +694,42 @@ void wl_keyboard_send_repeat_info(wl_resource *resource, int32_t rate, int32_t d
 
 void wl_pointer_send_enter(wl_resource *resource, uint32_t serial, wl_resource *surface, wl_fixed_t surface_x, wl_fixed_t surface_y) {
     (void)resource; (void)serial; (void)surface; (void)surface_x; (void)surface_y;
+    g_inputEvents.push_back({MockInputEventType::PointerEnter, resource, surface, {surface_x, surface_y}});
 }
 
 void wl_pointer_send_leave(wl_resource *resource, uint32_t serial, wl_resource *surface) {
     (void)resource; (void)serial; (void)surface;
+    g_inputEvents.push_back({MockInputEventType::PointerLeave, resource, surface, {}});
 }
 
 void wl_pointer_send_motion(wl_resource *resource, uint32_t time, wl_fixed_t surface_x, wl_fixed_t surface_y) {
     (void)resource; (void)time; (void)surface_x; (void)surface_y;
+    g_inputEvents.push_back({MockInputEventType::PointerMotion, resource, nullptr, {time, surface_x, surface_y}});
 }
 
 void wl_pointer_send_button(wl_resource *resource, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
     (void)resource; (void)serial; (void)time; (void)button; (void)state;
+    g_inputEvents.push_back({MockInputEventType::PointerButton, resource, nullptr, {time, button, state}});
 }
 
 void wl_touch_send_down(wl_resource *resource, uint32_t serial, uint32_t time, wl_resource *surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     (void)resource; (void)serial; (void)time; (void)surface; (void)id; (void)x; (void)y;
+    g_inputEvents.push_back({MockInputEventType::TouchDown, resource, surface, {time, id, x, y}});
 }
 
 void wl_touch_send_up(wl_resource *resource, uint32_t serial, uint32_t time, int32_t id) {
     (void)resource; (void)serial; (void)time; (void)id;
+    g_inputEvents.push_back({MockInputEventType::TouchUp, resource, nullptr, {time, id}});
 }
 
 void wl_touch_send_motion(wl_resource *resource, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     (void)resource; (void)time; (void)id; (void)x; (void)y;
+    g_inputEvents.push_back({MockInputEventType::TouchMotion, resource, nullptr, {time, id, x, y}});
 }
 
 void wl_touch_send_frame(wl_resource *resource) {
     (void)resource;
+    g_inputEvents.push_back({MockInputEventType::TouchFrame, resource, nullptr, {}});
 }
 
 void wl_output_send_geometry(wl_resource *resource, int32_t x, int32_t y, int32_t physical_width, int32_t physical_height, int32_t subpixel, const char *make, const char *model, int32_t transform) {
