@@ -19,6 +19,10 @@ using RendererBackend = WstRendererGL;
 
 namespace
 {
+static int g_resolutionBeginCalls = 0;
+static int g_resolutionEndCalls = 0;
+static int g_delegateUpdateCalls = 0;
+
 class ScopedEnvironment
 {
 public:
@@ -163,6 +167,17 @@ TEST_F(RendererTest, ZOrderAndVisibilityControlDrawOrderAndGeometry)
     renderer.surfaceSetOpacity(&renderer, bottom, 0.25f);
     renderer.surfaceSetVisible(&renderer, middle, false);
     EXPECT_EQ((std::vector<WstRenderSurface*>{bottom, middle, top}), backend()->surfaces);
+
+    bool visible = true;
+    EXPECT_FALSE(renderer.surfaceGetVisible(&renderer, middle, &visible));
+    EXPECT_FALSE(visible);
+    int gx, gy, gw, gh;
+    renderer.surfaceGetGeometry(&renderer, bottom, &gx, &gy, &gw, &gh);
+    EXPECT_EQ((std::array<int, 4>{{10, 20, 100, 50}}), (std::array<int, 4>{{gx, gy, gw, gh}}));
+    float opacity = 0;
+    EXPECT_FLOAT_EQ(0.25f, renderer.surfaceGetOpacity(&renderer, bottom, &opacity));
+    float zorder = 0;
+    EXPECT_FLOAT_EQ(0.1f, renderer.surfaceGetZOrder(&renderer, bottom, &zorder));
 
     renderer.updateScene(&renderer);
     ASSERT_EQ(2u, graphics().draws.size());
@@ -634,6 +649,47 @@ TEST_F(RendererTest, DestroyQueuesTexturesUntilNextSceneAndDeletesThemOnce)
     EXPECT_TRUE(backend()->deadTextures.empty());
 }
 
+TEST_F(RendererTest, DelegateUpdateSceneAndResolutionCallbacksUseRendererMethodSlots)
+{
+    initialize();
+    g_resolutionBeginCalls = 0;
+    g_resolutionEndCalls = 0;
+    g_delegateUpdateCalls = 0;
+    std::vector<WstRect> rects;
+
+    renderer.resolutionChangeBegin = [](WstRenderer*)
+    {
+        ++g_resolutionBeginCalls;
+    };
+    renderer.resolutionChangeEnd = [](WstRenderer*)
+    {
+        ++g_resolutionEndCalls;
+    };
+    renderer.delegateUpdateScene = [](WstRenderer*, std::vector<WstRect>& passed)
+    {
+        ++g_delegateUpdateCalls;
+        passed.push_back({5, 6, 70, 80});
+    };
+
+    WstRendererResolutionChangeBegin(&renderer);
+    WstRendererResolutionChangeEnd(&renderer);
+    WstRendererDelegateUpdateScene(&renderer, rects);
+    EXPECT_EQ(1, g_resolutionBeginCalls);
+    EXPECT_EQ(1, g_resolutionEndCalls);
+    EXPECT_EQ(1, g_delegateUpdateCalls);
+    ASSERT_EQ(1u, rects.size());
+    EXPECT_EQ((std::array<int, 4>{{5, 6, 70, 80}}),
+              (std::array<int, 4>{{rects[0].x, rects[0].y, rects[0].width, rects[0].height}}));
+
+    renderer.resolutionChangeBegin = nullptr;
+    renderer.resolutionChangeEnd = nullptr;
+    renderer.delegateUpdateScene = nullptr;
+    WstRendererResolutionChangeBegin(&renderer);
+    WstRendererResolutionChangeEnd(&renderer);
+    WstRendererDelegateUpdateScene(&renderer, rects);
+    EXPECT_EQ(1u, rects.size());
+}
+
 class FastPathTest : public RendererTest
 {
 protected:
@@ -641,6 +697,7 @@ protected:
     {
         RendererTest::SetUp();
         initialize();
+        ASSERT_NE(nullptr, renderer.renderer);
         fast.renderer = this;
         fast.surfaceCreate = [](WstRenderer* renderer) -> WstRenderSurface*
         {

@@ -4,6 +4,11 @@
 #include <cstring>
 #include <sys/time.h>
 #include "wayland-egl.h"
+#include "westeros-nested.h"
+
+// westeros-render.cpp calls these; the nested connection is not linked here.
+wl_display* WstNestedConnectionGetDisplay(WstNestedConnection*) { return nullptr; }
+wl_surface* WstNestedConnectionGetCompositionSurface(WstNestedConnection*) { return nullptr; }
 
 namespace
 {

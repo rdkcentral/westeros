@@ -1943,3 +1943,316 @@ TEST_F(WesterosSurfacePathsTest, ShellAndXdgBindingFailuresDoNotRegisterResource
     EXPECT_FALSE(clientInfo->usesXdgShell);
     EXPECT_EQ(before, mockResourceLiveCountForClient(client));
 }
+
+TEST_F(WesterosSurfacePathsTest, RegionAndSurfaceUnsupportedProtocolsStaySafe)
+{
+    auto *surface = createSurface();
+    ASSERT_NE(nullptr, surface);
+
+    wstISurfaceDamage(client, surface->resource, 10, 20, 100, 50);
+    wstISurfaceSetBufferTransform(client, surface->resource, 7);
+    wstISurfaceSetBufferScale(client, surface->resource, 4);
+    wstISurfaceSetOpaqueRegion(client, surface->resource, nullptr);
+    wstISurfaceSetInputRegion(client, surface->resource, nullptr);
+
+    const uint32_t regionId = nextId++;
+    wstICompositorCreateRegion(client, compositor, regionId);
+    wl_resource *regionResource = mockResourceForId(client, regionId);
+    ASSERT_NE(nullptr, regionResource);
+    EXPECT_TRUE(mockResourceIsLive(regionResource));
+
+    wstIRegionAdd(client, regionResource, 1, 2, 30, 40);
+    wstIRegionSubtract(client, regionResource, 5, 6, 10, 12);
+    wstIRegionDestroy(client, regionResource);
+    EXPECT_FALSE(mockResourceIsLive(regionResource));
+    EXPECT_EQ(0, mockResourceInvalidDestroyCount());
+}
+
+TEST_F(WesterosSurfacePathsTest, RepeaterShmLifecycleCreatesResizesAndDestroysPoolBuffer)
+{
+    ctx->isRepeater = true;
+    ctx->nc = WstNestedConnectionCreate(wctx, "wayland-0", 1920, 1080, nullptr, ctx);
+    ASSERT_NE(nullptr, ctx->nc);
+    EXPECT_TRUE(wstShmInit(ctx));
+    ASSERT_NE(nullptr, ctx->shm);
+
+    const uint32_t shmId = nextId++;
+    wstShmBind(client, ctx->shm, 1, shmId);
+    wl_resource *shmResource = mockResourceForId(client, shmId);
+    ASSERT_NE(nullptr, shmResource);
+    EXPECT_EQ(ctx->shm, wl_resource_get_user_data(shmResource));
+
+    int fd[2];
+    ASSERT_EQ(0, pipe(fd));
+    const uint32_t poolId = nextId++;
+    wstIShmCreatePool(client, shmResource, poolId, fd[0], 4096);
+    close(fd[1]);
+    wl_resource *poolResource = mockResourceForId(client, poolId);
+    ASSERT_NE(nullptr, poolResource);
+    WstShmPool *pool = static_cast<WstShmPool*>(wl_resource_get_user_data(poolResource));
+    ASSERT_NE(nullptr, pool);
+    EXPECT_EQ(1, pool->refCount);
+
+    wstIShmPoolResize(client, poolResource, 8192);
+    const uint32_t bufferId = nextId++;
+    wstIShmPoolCreateBuffer(client, poolResource, bufferId, 0, 64, 32, 256, WL_SHM_FORMAT_ARGB8888);
+    wl_resource *bufferResource = mockResourceForId(client, bufferId);
+    ASSERT_NE(nullptr, bufferResource);
+    WstShmBuffer *buffer = static_cast<WstShmBuffer*>(wl_resource_get_user_data(bufferResource));
+    ASSERT_NE(nullptr, buffer);
+    EXPECT_EQ(64, buffer->width);
+    EXPECT_EQ(32, buffer->height);
+    EXPECT_EQ(256, buffer->stride);
+    EXPECT_EQ(pool, buffer->pool);
+
+    wstIShmBufferDestroy(client, bufferResource);
+    EXPECT_FALSE(mockResourceIsLive(bufferResource));
+    wstIShmPoolDestroy(client, poolResource);
+    EXPECT_FALSE(mockResourceIsLive(poolResource));
+    wstShmTerm(ctx);
+    EXPECT_EQ(nullptr, ctx->shm);
+    WstNestedConnectionDestroy(ctx->nc);
+    ctx->nc = nullptr;
+}
+
+TEST_P(ShellLifecycleTest, ShellAndXdgRequestHandlersAreSafeOnSurfaceResources)
+{
+    wl_resource *manager = bindShell();
+    ASSERT_NE(nullptr, manager);
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    wl_resource *shellResource = mockResourceForId(client, 1);
+    if (!shellResource)
+    {
+        // Stable and legacy shell resources use the next live protocol ID.
+        shellResource = surface->shellSurface.empty() ? nullptr : surface->shellSurface.back()->resource;
+    }
+    if (!GetParam())
+    {
+        // Legacy shell: create the shell surface explicitly.
+        const uint32_t shellSurfaceId = nextId++;
+        wstIShellGetShellSurface(client, manager, shellSurfaceId, surface->resource);
+        shellResource = mockResourceForId(client, shellSurfaceId);
+        ASSERT_NE(nullptr, shellResource);
+        wstIShellSurfacePong(client, shellResource, 11);
+        wstIShellSurfaceMove(client, shellResource, compositor, 12);
+        wstIShellSurfaceResize(client, shellResource, compositor, 13, 4);
+        wstIShellSurfaceSetTopLevel(client, shellResource);
+        wstIShellSurfaceSetTransient(client, shellResource, surface->resource, 1, 2, 3);
+        wstIShellSurfaceSetFullscreen(client, shellResource, 1, 60, nullptr);
+        wstIShellSurfaceSetPopup(client, shellResource, compositor, 14, surface->resource, 3, 4, 5);
+        wstIShellSurfaceSetMaximized(client, shellResource, nullptr);
+        wstIShellSurfaceSetTitle(client, shellResource, "new title");
+        wstIShellSurfaceSetClass(client, shellResource, "new class");
+        EXPECT_STREQ("new title", static_cast<WstShellSurface*>(wl_resource_get_user_data(shellResource))->title);
+        EXPECT_STREQ("new class", static_cast<WstShellSurface*>(wl_resource_get_user_data(shellResource))->className);
+    }
+    else
+    {
+        const uint32_t xdgSurfaceId = nextId++;
+        wstIXdgGetXdgSurface(client, manager, xdgSurfaceId, surface->resource);
+        shellResource = mockResourceForId(client, xdgSurfaceId);
+        ASSERT_NE(nullptr, shellResource);
+        wstIXdgPong(client, manager, 21);
+        wstIXdgShellSurfaceSetParent(client, shellResource, surface->resource);
+        wstIXdgShellSurfaceSetTitle(client, shellResource, "xdg title");
+        wstIXdgShellSurfaceSetAppId(client, shellResource, "com.example.app");
+        wstIXdgShellSurfaceShowWindowMenu(client, shellResource, compositor, 22, 1, 2);
+        wstIXdgShellSurfaceMove(client, shellResource, compositor, 23);
+        wstIXdgShellSurfaceResize(client, shellResource, compositor, 24, 8);
+        wstIXdgShellSurfaceAckConfigure(client, shellResource, 25);
+        wstIXdgShellSurfaceSetWindowGeometry(client, shellResource, 10, 20, 640, 480);
+        wstIXdgShellSurfaceSetMaximized(client, shellResource);
+        wstIXdgShellSurfaceUnSetMaximized(client, shellResource);
+        wstIXdgShellSurfaceSetFullscreen(client, shellResource, nullptr);
+        wstIXdgShellSurfaceUnSetFullscreen(client, shellResource);
+        wstIXdgShellSurfaceSetMinimized(client, shellResource);
+#if defined(USE_XDG_STABLE)
+        wstIXdgShellGetTopLevel(client, shellResource, nextId++);
+        wstIXdgShellGetPopup(client, shellResource, nextId++, surface->resource, nullptr);
+        wstIXdgShellAckConfigure(client, shellResource, 26);
+        wstIXdgCreatePositioner(client, shellResource, nextId++);
+#endif
+        WstShellSurface *shellSurface = static_cast<WstShellSurface*>(wl_resource_get_user_data(shellResource));
+        ASSERT_NE(nullptr, shellSurface);
+        EXPECT_STREQ("xdg title", shellSurface->title);
+    }
+}
+
+TEST_P(ShellLifecycleTest, XdgPopupAndShellRequestPathsDoNotCreateUnexpectedResources)
+{
+    wl_resource *manager = bindShell();
+    ASSERT_NE(nullptr, manager);
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+
+    if (GetParam())
+    {
+        const uint32_t id = nextId++;
+        wstIXdgGetXdgSurface(client, manager, id, surface->resource);
+        wl_resource *xdgSurface = mockResourceForId(client, id);
+        ASSERT_NE(nullptr, xdgSurface);
+        wstIXdgGetXdgPopup(client, manager, nextId++, surface->resource,
+                           surface->resource, compositor, 30, 5, 6);
+        wstIXdgUseUnstableVersion(client, manager, 5);
+        wstIXdgPong(client, manager, 31);
+        wstIXdgShellSurfaceSetAppId(client, xdgSurface, "popup.app");
+    }
+    else
+    {
+        const uint32_t id = nextId++;
+        wstIShellGetShellSurface(client, manager, id, surface->resource);
+        wl_resource *shellSurface = mockResourceForId(client, id);
+        ASSERT_NE(nullptr, shellSurface);
+        wstIShellSurfacePong(client, shellSurface, 40);
+        wstIShellSurfaceSetFullscreen(client, shellSurface, 2, 30, nullptr);
+        wstIShellSurfaceSetPopup(client, shellSurface, compositor, 41,
+                                 surface->resource, 7, 8, 9);
+    }
+}
+
+TEST_F(WesterosSurfacePathsTest, VirtualEmbeddedListenerBindAndSurfaceOwnershipPaths)
+{
+    ctx->isEmbedded = true;
+    wctx->isVirtual = true;
+
+    struct State
+    {
+        WstCompositor *compositor;
+        int calls;
+    } state{wctx, 0};
+
+    EXPECT_TRUE(WstCompositorSetVirtualEmbeddedUnBoundClientListener(
+        wctx,
+        [](WstCompositor *compositor, int pid, void *data)
+        {
+            auto *state = static_cast<State*>(data);
+            ++state->calls;
+            EXPECT_EQ(compositor, state->compositor);
+            EXPECT_EQ(1234, pid);
+        },
+        &state));
+    EXPECT_EQ(&state, ctx->unboundClientUserData);
+    EXPECT_NE(nullptr, ctx->unboundClientCB);
+
+    EXPECT_TRUE(WstCompositorVirtualEmbeddedBindClient(wctx, 1234));
+    EXPECT_EQ(1234, wctx->clientPid);
+
+    auto *surface = createSurface();
+    ASSERT_NE(nullptr, surface);
+    EXPECT_TRUE(WstCompositorVirtualEmbeddedSetSurfaceOwner(wctx, surface->surfaceId));
+    EXPECT_EQ(wctx, surface->compositor);
+    EXPECT_TRUE(WstCompositorHasSurface(wctx, surface->surfaceId));
+    EXPECT_FALSE(WstCompositorHasSurface(wctx, surface->surfaceId + 100000));
+
+    ctx->unboundClientCB = nullptr;
+    ctx->unboundClientUserData = nullptr;
+}
+
+TEST_F(WesterosSurfacePathsTest, InvalidVirtualEmbeddedSettingsAreRejected)
+{
+    ctx->isEmbedded = false;
+    wctx->isVirtual = false;
+    EXPECT_FALSE(WstCompositorSetVirtualEmbeddedUnBoundClientListener(wctx, nullptr, nullptr));
+    EXPECT_NE('\0', wctx->lastErrorDetail[0]);
+
+    memset(wctx->lastErrorDetail, 0, sizeof(wctx->lastErrorDetail));
+    EXPECT_FALSE(WstCompositorVirtualEmbeddedBindClient(wctx, 55));
+    EXPECT_NE('\0', wctx->lastErrorDetail[0]);
+    EXPECT_FALSE(WstCompositorVirtualEmbeddedSetSurfaceOwner(wctx, 123));
+}
+
+TEST_F(WesterosSurfacePathsTest, PointerTouchAndVpcReleaseHandlersDestroyTheirResources)
+{
+    wl_resource *pointer = wl_resource_create(client, &wl_pointer_interface, 7, nextId++);
+    ASSERT_NE(nullptr, pointer);
+    wl_resource_set_implementation(pointer, nullptr, nullptr, nullptr);
+    wstIPointerRelease(client, pointer);
+    EXPECT_FALSE(mockResourceIsLive(pointer));
+
+    wl_resource *touch = wl_resource_create(client, &wl_touch_interface, 7, nextId++);
+    ASSERT_NE(nullptr, touch);
+    wl_resource_set_implementation(touch, nullptr, nullptr, nullptr);
+    wstITouchRelease(client, touch);
+    EXPECT_FALSE(mockResourceIsLive(touch));
+
+    const uint32_t vpcId = nextId++;
+    wstVpcBind(client, ctx, 1, vpcId);
+    wl_resource *vpc = mockResourceForId(client, vpcId);
+    ASSERT_NE(nullptr, vpc);
+    EXPECT_EQ(ctx, wl_resource_get_user_data(vpc));
+}
+
+TEST_F(WesterosSurfacePathsTest, VpcBindingAllocationFailurePostsNoMemory)
+{
+    mockFailNextResourceCreate(&wl_vpc_interface);
+    const uint32_t id = nextId++;
+    wstVpcBind(client, ctx, 1, id);
+    EXPECT_EQ(nullptr, mockResourceForId(client, id));
+    EXPECT_GE(mockNoMemoryCount(), 1);
+}
+
+TEST_F(WesterosSurfacePathsTest, ClientDestroyedListenerRemovesAndFreesClientInfo)
+{
+    ASSERT_NE(nullptr, clientInfo);
+    ASSERT_EQ(1u, ctx->clientInfoMap.count(client));
+    wstClientDestroyed(&clientInfo->destroyListener, client);
+    clientInfo = nullptr;
+    EXPECT_EQ(0u, ctx->clientInfoMap.count(client));
+}
+
+TEST_F(WesterosSurfacePathsTest, DirectNestedCallbacksObserveStartEndAndShmFormat)
+{
+    struct CallbackState
+    {
+        int terminatedCalls;
+    } state{0};
+
+    ctx->remoteBegin = [](struct wl_display *, struct wl_display *) -> bool
+    {
+        return true;
+    };
+    ctx->terminatedCB = [](WstCompositor *, void *data)
+    {
+        ++static_cast<CallbackState*>(data)->terminatedCalls;
+    };
+    ctx->terminatedUserData = &state;
+
+    wstDefaultNestedConnectionStarted(ctx);
+    EXPECT_EQ(nullptr, ctx->ncDisplay);
+
+    wstDefaultNestedConnectionEnded(ctx);
+    EXPECT_EQ(1, state.terminatedCalls);
+
+    wstDefaultNestedShmFormat(ctx, WL_SHM_FORMAT_ARGB8888);
+    wstDefaultNestedShmFormat(ctx, 0xFFFFFFFF);
+
+    ctx->remoteBegin = nullptr;
+    ctx->terminatedCB = nullptr;
+    ctx->terminatedUserData = nullptr;
+}
+
+TEST_F(WesterosSurfacePathsTest, SimpleShellScaleAndTimingHelpersExecute)
+{
+    auto *surface = createSurface();
+    ASSERT_NE(nullptr, surface);
+    simpleShellSetScale(ctx, surface->surfaceId, 1.25f, 0.75f);
+    simpleShellSetScale(ctx, surface->surfaceId + 100000, 1.0f, 1.0f);
+    EXPECT_GT(GetTimeUS(), 0LL);
+}
+
+TEST_F(WesterosSurfacePathsTest, DefaultCursorAndDcRegistryCallbacksAreSafeWhenObjectsAreNull)
+{
+    dcSeatName(ctx, ctx->dcSeat, "test-seat");
+    dcSeatCapabilities(ctx, ctx->dcSeat, 0);
+    dcRegistryHandleGlobal(ctx, nullptr, 1, "wl_compositor", 4);
+    dcRegistryHandleGlobal(ctx, nullptr, 2, "wl_shm", 1);
+    dcRegistryHandleGlobal(ctx, nullptr, 3, "wl_seat", 4);
+    dcRegistryHandleGlobal(ctx, nullptr, 4, "unknown-interface", 1);
+    dcRegistryHandleGlobalRemove(ctx, nullptr, 1);
+
+    wstTerminateDefaultCursor(wctx);
+    EXPECT_EQ(nullptr, ctx->dcCursorSurface);
+    EXPECT_EQ(nullptr, ctx->dcPool);
+    EXPECT_EQ(-1, ctx->dcPoolFd);
+}

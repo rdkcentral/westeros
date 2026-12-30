@@ -418,6 +418,7 @@ if(GTest_FOUND OR GTEST_FOUND)
         set(renderer_target "test_westeros_render_${renderer_kind}_l1")
         add_executable(${renderer_target}
             ${WESTEROS_MAIN_TEST_DIR}/westeros_renderer_test.cpp
+            ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
             ${WESTEROS_MAIN_MOCK_DIR}/renderer-graphics-mock.cpp
         )
         target_include_directories(${renderer_target} PRIVATE
