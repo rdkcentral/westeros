@@ -4,6 +4,8 @@
  * See the repository LICENSE for details.
  */
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdint>
 #include <future>
 #include <string>
 #include <thread>
@@ -2255,4 +2257,112 @@ TEST_F(WesterosSurfacePathsTest, DefaultCursorAndDcRegistryCallbacksAreSafeWhenO
     EXPECT_EQ(nullptr, ctx->dcCursorSurface);
     EXPECT_EQ(nullptr, ctx->dcPool);
     EXPECT_EQ(-1, ctx->dcPoolFd);
+}
+TEST_F(InputDispatchTest, RepeaterPointerAndTouchForwardEventsToSurfaceMatchedByNestedHandle)
+{
+    auto *surface = createWindow();
+    ASSERT_NE(nullptr, surface);
+    auto *nestedHandle = reinterpret_cast<wl_surface*>(static_cast<uintptr_t>(0x1000));
+    surface->surfaceNested = nestedHandle;
+    auto *unknownHandle = reinterpret_cast<wl_surface*>(static_cast<uintptr_t>(0x2000));
+    mockInputEventsReset();
+
+    // Surface teardown would hand the fake handle to a null nested connection.
+    struct Restore
+    {
+        WstContext *ctx;
+        WstSurface *surface;
+        ~Restore()
+        {
+            surface->surfaceNested = nullptr;
+            ctx->isRepeater = false;
+            ctx->isNested = false;
+        }
+    } restore{ctx, surface};
+
+    ctx->isNested = true;
+    ctx->isRepeater = true;
+
+    wstProcessPointerEnter(wctx->pointer, 7, 9, unknownHandle);
+    EXPECT_EQ(nullptr, wctx->pointer->focus);
+    EXPECT_TRUE(mockInputEvents().empty());
+
+    wstProcessPointerEnter(wctx->pointer, 7, 9, nestedHandle);
+    EXPECT_EQ(surface, wctx->pointer->focus);
+    ASSERT_EQ(1u, events(MockInputEventType::PointerEnter).size());
+    EXPECT_EQ((std::vector<int64_t>{7, 9}), events(MockInputEventType::PointerEnter)[0].values);
+
+    wstProcessPointerMoveEvent(wctx->pointer, 11, 13);
+    auto motion = events(MockInputEventType::PointerMotion);
+    ASSERT_EQ(1u, motion.size());
+    ASSERT_EQ(3u, motion[0].values.size());
+    EXPECT_EQ(wl_fixed_from_int(11), motion[0].values[1]);
+    EXPECT_EQ(wl_fixed_from_int(13), motion[0].values[2]);
+
+    wstProcessPointerLeave(wctx->pointer, unknownHandle);
+    EXPECT_TRUE(events(MockInputEventType::PointerLeave).empty());
+    EXPECT_EQ(surface, wctx->pointer->focus);
+
+    wstProcessPointerLeave(wctx->pointer, nestedHandle);
+    EXPECT_EQ(1u, events(MockInputEventType::PointerLeave).size());
+    EXPECT_EQ(nullptr, wctx->pointer->focus);
+
+    wstProcessTouchDownEvent(wctx->touch, 500, 2, 21, 22, nestedHandle);
+    auto down = events(MockInputEventType::TouchDown);
+    ASSERT_EQ(1u, down.size());
+    EXPECT_EQ((std::vector<int64_t>{500, 2, 21*256, 22*256}), down[0].values);
+    EXPECT_EQ(surface, wctx->touch->focus);
+
+    ctx->isRepeater = false;
+    ctx->isNested = false;
+}
+
+TEST_F(WesterosSurfacePathsTest, SurfaceIdsListOnlySurfacesOwnedByTheCompositor)
+{
+    auto *first = createSurface();
+    auto *second = createSurface();
+    ASSERT_NE(nullptr, first);
+    ASSERT_NE(nullptr, second);
+
+    std::vector<int> ids{-1};
+    EXPECT_TRUE(WstCompositorGetSurfaceIds(wctx, ids));
+    EXPECT_EQ(2u, ids.size());
+    EXPECT_NE(ids.end(), std::find(ids.begin(), ids.end(), first->surfaceId));
+    EXPECT_NE(ids.end(), std::find(ids.begin(), ids.end(), second->surfaceId));
+
+    EXPECT_FALSE(WstCompositorGetSurfaceIds(nullptr, ids));
+    EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(WesterosSurfacePathsTest, RendererCreateParsesSizeAndNativeWindowArgumentsAndForwardsModifierQueries)
+{
+    char widthArg[] = "--width", widthValue[] = "640";
+    char heightArg[] = "--height", heightValue[] = "480";
+    char windowArg[] = "--nativeWindow", windowValue[] = "0x1234";
+    char badWidthArg[] = "--width", badWidthValue[] = "-5";
+    char *argv[] = {widthArg, widthValue, heightArg, heightValue, windowArg, windowValue,
+                    badWidthArg, badWidthValue};
+
+    WstRenderer *renderer = WstRendererCreate("mock", 8, argv, nullptr, nullptr);
+    ASSERT_NE(nullptr, renderer);
+    EXPECT_EQ(640, renderer->outputWidth);
+    EXPECT_EQ(480, renderer->outputHeight);
+    EXPECT_EQ(reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234)), renderer->nativeWindow);
+
+    uint64_t *modifiers = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(0x10));
+    int count = 7;
+    renderer->queryDmabufModifiers = nullptr;
+    WstRendererQueryDmabufModifiers(renderer, 0, &modifiers, &count);
+    EXPECT_EQ(0, count);
+
+    renderer->queryDmabufModifiers = [](WstRenderer*, int format, uint64_t **mods, int *num)
+    {
+        *mods = nullptr;
+        *num = format + 1;
+    };
+    WstRendererQueryDmabufModifiers(renderer, 4, &modifiers, &count);
+    EXPECT_EQ(5, count);
+    EXPECT_EQ(nullptr, modifiers);
+
+    WstRendererDestroy(renderer);
 }
