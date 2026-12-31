@@ -2312,9 +2312,6 @@ TEST_F(InputDispatchTest, RepeaterPointerAndTouchForwardEventsToSurfaceMatchedBy
     ASSERT_EQ(1u, down.size());
     EXPECT_EQ((std::vector<int64_t>{500, 2, 21*256, 22*256}), down[0].values);
     EXPECT_EQ(surface, wctx->touch->focus);
-
-    ctx->isRepeater = false;
-    ctx->isNested = false;
 }
 
 TEST_F(WesterosSurfacePathsTest, SurfaceIdsListOnlySurfacesOwnedByTheCompositor)
@@ -2365,4 +2362,109 @@ TEST_F(WesterosSurfacePathsTest, RendererCreateParsesSizeAndNativeWindowArgument
     EXPECT_EQ(nullptr, modifiers);
 
     WstRendererDestroy(renderer);
+}
+
+TEST_F(WesterosSurfacePathsTest, SettersRejectInvalidArgumentsRunningStateAndVirtualCompositors)
+{
+    auto rejected = [&](bool result)
+    {
+        EXPECT_FALSE(result);
+        EXPECT_NE('\0', wctx->lastErrorDetail[0]);
+        memset(wctx->lastErrorDetail, 0, sizeof(wctx->lastErrorDetail));
+    };
+    auto rejectAllMutations = [&]()
+    {
+        rejected(WstCompositorSetDisplayName(wctx, "wayland-test"));
+        rejected(WstCompositorSetRendererModule(wctx, "renderer"));
+        rejected(WstCompositorSetIsNested(wctx, true));
+        rejected(WstCompositorSetIsRepeater(wctx, true));
+        rejected(WstCompositorSetVpcBridge(wctx, nullptr));
+        rejected(WstCompositorSetNestedDisplayName(wctx, "nested"));
+        rejected(WstCompositorSetNestedSize(wctx, 10, 10));
+        rejected(WstCompositorSetAllowCursorModification(wctx, true));
+        rejected(WstCompositorAddModule(wctx, "missing-module"));
+    };
+
+    rejected(WstCompositorSetFrameRate(wctx, 0));
+    rejected(WstCompositorSetOutputSize(wctx, 0, 10));
+    rejected(WstCompositorSetOutputSize(wctx, 10, 0));
+    rejected(WstCompositorSetNestedSize(wctx, 0, 10));
+    rejected(WstCompositorSetNestedSize(wctx, 10, 0));
+    rejected(WstCompositorSetNestedDisplayName(wctx, ""));
+    rejected(WstCompositorSetNestedDisplayName(wctx, std::string(MAX_NESTED_NAME_LEN + 1, 'n').c_str()));
+    rejected(WstCompositorSetVpcBridge(wctx, nullptr));
+    rejected(WstCompositorSetDefaultCursor(wctx, nullptr, 0, 0, 0, 0));
+    rejected(WstCompositorSetOutputNestedListener(wctx, nullptr, nullptr));
+    rejected(WstCompositorSetKeyboardNestedListener(wctx, nullptr, nullptr));
+    rejected(WstCompositorSetPointerNestedListener(wctx, nullptr, nullptr));
+    rejected(WstCompositorAddModule(wctx, "westeros-l1-missing-module.so"));
+
+    ctx->running = true;
+    rejectAllMutations();
+    rejected(WstCompositorSetNativeWindow(wctx, nullptr));
+    rejected(WstCompositorSetIsEmbedded(wctx, true));
+    rejected(WstCompositorSetOutputNestedListener(wctx, nullptr, nullptr));
+    rejected(WstCompositorSetKeyboardNestedListener(wctx, nullptr, nullptr));
+    rejected(WstCompositorSetPointerNestedListener(wctx, nullptr, nullptr));
+    ctx->isNested = true;
+    rejected(WstCompositorSetDefaultCursor(wctx, nullptr, 0, 0, 0, 0));
+    ctx->isRepeater = true;
+    rejected(WstCompositorSetDefaultCursor(wctx, nullptr, 0, 0, 0, 0));
+    ctx->isRepeater = false;
+    ctx->isNested = false;
+    ctx->running = false;
+
+    wctx->isVirtual = true;
+    rejectAllMutations();
+    rejected(WstCompositorSetFrameRate(wctx, 30));
+    rejected(WstCompositorSetNativeWindow(wctx, nullptr));
+    rejected(WstCompositorSetDefaultCursor(wctx, nullptr, 0, 0, 0, 0));
+    EXPECT_TRUE(WstCompositorSetIsEmbedded(wctx, true));
+    wctx->isVirtual = false;
+}
+
+TEST_F(WesterosSurfacePathsTest, LaunchClientRejectsUnsafeStateAndArgumentsWithoutForking)
+{
+    auto rejected = [&](const char *cmd)
+    {
+        EXPECT_FALSE(WstCompositorLaunchClient(wctx, cmd));
+        EXPECT_NE('\0', wctx->lastErrorDetail[0]);
+        memset(wctx->lastErrorDetail, 0, sizeof(wctx->lastErrorDetail));
+    };
+
+    rejected("true");
+    ctx->running = true;
+    wctx->clientPid = 4321;
+    rejected("true");
+    wctx->clientPid = 0;
+    rejected(nullptr);
+    rejected(std::string(1025, 'x').c_str());
+    ctx->running = false;
+    EXPECT_FALSE(WstCompositorLaunchClient(nullptr, "true"));
+}
+
+TEST_F(InputDispatchTest, FocusClientByIdAndNameMovesKeyboardFocusToMatchingSurface)
+{
+    auto *first = createWindow();
+    auto *second = createWindow(30, 40);
+    ASSERT_NE(nullptr, first);
+    ASSERT_NE(nullptr, second);
+    simpleShellSetName(ctx, second->surfaceId, "second-window");
+    ASSERT_NE(nullptr, second->name);
+
+    WstCompositorFocusClientById(wctx, first->surfaceId);
+    EXPECT_EQ(first, wctx->keyboard->focus);
+    WstCompositorFocusClientById(wctx, second->surfaceId + 100000);
+    EXPECT_EQ(first, wctx->keyboard->focus);
+
+    WstCompositorFocusClientByName(wctx, "missing-window");
+    EXPECT_EQ(first, wctx->keyboard->focus);
+    WstCompositorFocusClientByName(wctx, "second-window");
+    EXPECT_EQ(second, wctx->keyboard->focus);
+
+    WstCompositorFocusClientById(nullptr, first->surfaceId);
+    WstCompositorFocusClientByName(nullptr, "second-window");
+
+    free(const_cast<char*>(second->name));
+    second->name = nullptr;
 }
