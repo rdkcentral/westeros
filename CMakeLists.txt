@@ -257,7 +257,7 @@ if(ENABLE_COVERAGE)
         
         add_custom_target(coverage-simpleshell
             COMMAND ${LCOV_PATH} --directory L1/simpleshell --zerocounters
-            COMMAND ${CMAKE_CTEST_COMMAND} -L "SimpleShell" --output-on-failure || true
+            COMMAND ${CMAKE_CTEST_COMMAND} -L "SimpleShell" --output-on-failure
             COMMAND ${LCOV_PATH} --directory L1/simpleshell --capture --include '*/westeros-simpleshell.cpp' --output-file coverage_simpleshell_filtered.info --rc branch_coverage=1
             COMMAND ${GENHTML_PATH} -o coverage_html_simpleshell coverage_simpleshell_filtered.info --title "SimpleShell Coverage" --legend --branch-coverage
             COMMAND ${LCOV_PATH} --list coverage_simpleshell_filtered.info
@@ -267,7 +267,7 @@ if(ENABLE_COVERAGE)
         
         add_custom_target(coverage-simplebuffer
             COMMAND ${LCOV_PATH} --directory L1/simplebuffer --zerocounters
-            COMMAND ${CMAKE_CTEST_COMMAND} -L "SimpleBuffer" --output-on-failure || true
+            COMMAND ${CMAKE_CTEST_COMMAND} -L "SimpleBuffer" --output-on-failure
             COMMAND ${LCOV_PATH} --directory L1/simplebuffer --capture --include '*/westeros-simplebuffer.cpp' --output-file coverage_simplebuffer_filtered.info --rc branch_coverage=1
             COMMAND ${GENHTML_PATH} -o coverage_html_simplebuffer coverage_simplebuffer_filtered.info --title "SimpleBuffer Coverage" --legend --branch-coverage
             COMMAND ${LCOV_PATH} --list coverage_simplebuffer_filtered.info
@@ -277,7 +277,7 @@ if(ENABLE_COVERAGE)
         
         add_custom_target(coverage-linux-dmabuf
             COMMAND ${LCOV_PATH} --directory L1/linux-dmabuf --zerocounters
-            COMMAND ${CMAKE_CTEST_COMMAND} -L "LinuxDMABuf" --output-on-failure || true
+            COMMAND ${CMAKE_CTEST_COMMAND} -L "LinuxDMABuf" --output-on-failure
             COMMAND ${LCOV_PATH} --directory L1/linux-dmabuf --capture --include '*/westeros-linux-dmabuf.cpp' --output-file coverage_dmabuf_filtered.info --rc branch_coverage=1
             COMMAND ${GENHTML_PATH} -o coverage_html_dmabuf coverage_dmabuf_filtered.info --title "Linux DMA-BUF Coverage" --legend --branch-coverage
             COMMAND ${LCOV_PATH} --list coverage_dmabuf_filtered.info
@@ -287,7 +287,7 @@ if(ENABLE_COVERAGE)
         
         add_custom_target(coverage-linux-expsync
             COMMAND ${LCOV_PATH} --directory L1/linux-explicit-sync --zerocounters
-            COMMAND ${CMAKE_CTEST_COMMAND} -L "LinuxExplicitSync" --output-on-failure || true
+            COMMAND ${CMAKE_CTEST_COMMAND} -L "LinuxExplicitSync" --output-on-failure
             COMMAND ${LCOV_PATH} --directory L1/linux-explicit-sync --capture --include '*/westeros-linux-expsync.cpp' --output-file coverage_expsync_filtered.info --rc branch_coverage=1
             COMMAND ${GENHTML_PATH} -o coverage_html_expsync coverage_expsync_filtered.info --title "Linux Explicit Sync Coverage" --legend --branch-coverage
             COMMAND ${LCOV_PATH} --list coverage_expsync_filtered.info
@@ -352,7 +352,7 @@ if(TARGET coverage)
             test_westeros_invalidate_l1
             test_westeros_vpc_eventqueue_l1
             test_westeros_surface_paths_l1
-	    test_westeros_render_gl_l1
+            test_westeros_render_gl_l1
             test_westeros_render_embedded_l1
             test_westeros_expsync_release_l1
             test_simpleshell_l1
@@ -370,7 +370,7 @@ if(TARGET coverage-westeros-main)
             test_westeros_main_l1 test_westeros_nested_l1
             test_westeros_frame_callback_l1 test_westeros_invalidate_l1
             test_westeros_vpc_eventqueue_l1 test_westeros_surface_paths_l1
-	    test_westeros_render_gl_l1 test_westeros_render_embedded_l1
+            test_westeros_render_gl_l1 test_westeros_render_embedded_l1
             test_westeros_expsync_release_l1)
         if(TARGET ${test_target})
             add_dependencies(coverage-westeros-main ${test_target})
@@ -414,4 +414,3 @@ if(BUILD_LINUX_EXPSYNC_TESTS)
 endif()
 message(STATUS "========================================")
 message(STATUS "")
-

@@ -76,22 +76,98 @@ jobs:
         run: cmake --build build --parallel "$(nproc)"
 
       - name: Run Westeros L1 tests
-        run: ctest --test-dir build -L WesterosMain --output-on-failure
+        run: ctest --test-dir build -L WesterosMain --output-on-failure --output-log build/westeros-main-tests.log
 
-      - name: Run protocol module L1 tests (dmabuf, explicit sync, simplebuffer)
-        run: ctest --test-dir build -L "LinuxDMABuf|LinuxExplicitSync|SimpleBuffer" --output-on-failure
+      - name: Run protocol module L1 tests (dmabuf, explicit sync, simplebuffer, simpleshell)
+        run: ctest --test-dir build -L "LinuxDMABuf|LinuxExplicitSync|SimpleBuffer|SimpleShell" --output-on-failure --output-log build/protocol-tests.log
 
-      - name: Generate Westeros coverage report
-        run: cmake --build build --target coverage-westeros-main --parallel
+      - name: Generate component coverage reports
+        run: |
+          for target in coverage-westeros-main coverage-simpleshell coverage-simplebuffer coverage-linux-dmabuf coverage-linux-expsync; do
+            cmake --build build --target "$target"
+            cp build/Testing/Temporary/LastTest.log "build/${target}-tests.log"
+          done
+
+      - name: Generate combined Westeros and protocol coverage report
+        working-directory: build
+        run: |
+          lcov \
+            --add-tracefile coverage_westeros_main_filtered.info \
+            --add-tracefile coverage_simpleshell_filtered.info \
+            --add-tracefile coverage_simplebuffer_filtered.info \
+            --add-tracefile coverage_dmabuf_filtered.info \
+            --add-tracefile coverage_expsync_filtered.info \
+            --output-file coverage_combined.info \
+            --rc branch_coverage=1
+          for source in westeros-compositor.cpp westeros-nested.cpp westeros-render.cpp westeros-render-gl.cpp westeros-render-embedded.cpp westeros-simpleshell.cpp westeros-simplebuffer.cpp westeros-linux-dmabuf.cpp westeros-linux-expsync.cpp; do
+            awk -F/ -v source="$source" '/^SF:/ && $NF == source { found=1 } END { exit !found }' coverage_combined.info || {
+              echo "Combined coverage is missing ${source}"
+              exit 1
+            }
+          done
+          source_root="$PWD/coverage-source"
+          awk -v root="$source_root/westeros" -v manifest="$PWD/coverage-source-map.tsv" '
+            BEGIN {
+              component["westeros-linux-dmabuf.cpp"] = "linux-dmabuf"
+              component["westeros-linux-expsync.cpp"] = "linux-explicit-sync"
+              component["westeros-simpleshell.cpp"] = "simpleshell"
+              component["westeros-simplebuffer.cpp"] = "simplebuffer"
+              component["westeros-compositor.cpp"] = "westeros-main"
+              component["westeros-nested.cpp"] = "westeros-main"
+              component["westeros-render.cpp"] = "westeros-main"
+              component["westeros-render-gl.cpp"] = "westeros-main"
+              component["westeros-render-embedded.cpp"] = "westeros-main"
+            }
+            /^SF:/ {
+              original = substr($0, 4)
+              count = split(original, parts, "/")
+              name = parts[count]
+              if (!(name in component)) {
+                print "Cannot map coverage source: " original > "/dev/stderr"
+                exit 1
+              }
+              staged = root "/" component[name] "/" name
+              print original "\t" staged > manifest
+              print "SF:" staged
+              next
+            }
+            { print }
+          ' coverage_combined.info > coverage_report.info
+          while IFS=$'\t' read -r original staged; do
+            mkdir -p "$(dirname "$staged")"
+            cp "$original" "$staged"
+          done < coverage-source-map.tsv
+          genhtml -o coverage_html_combined coverage_report.info \
+            --prefix "$source_root" --hierarchical \
+            --title "Westeros and Protocol L1 Coverage" --legend --branch-coverage
+          lcov --list coverage_combined.info
+
+      - name: Package combined coverage artifact
+        if: always()
+        run: |
+          mkdir -p build/l1-artifact
+          if [ -d build/coverage_html_combined ]; then
+            mv build/coverage_html_combined build/l1-artifact/
+          fi
+          report=build/l1-artifact/coverage_html_combined
+          mkdir -p "$report/logs" "$report/tracefiles"
+          shopt -s nullglob
+          for file in build/coverage_*_filtered.info build/coverage_combined.info build/coverage_report.info; do
+            if [ -f "$file" ]; then
+              mv "$file" "$report/tracefiles/"
+            fi
+          done
+          for file in build/*-tests.log build/Testing/Temporary/LastTest.log; do
+            if [ -f "$file" ]; then
+              mv "$file" "$report/logs/"
+            fi
+          done
 
       - name: Upload L1 coverage artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-L1-westeros
-          path: |
-            build/coverage_html_westeros_main/
-            build/coverage_westeros_main_filtered.info
-            build/Testing/Temporary/LastTest.log
+          path: build/l1-artifact/
           if-no-files-found: ignore
           retention-days: 30
