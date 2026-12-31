@@ -37,6 +37,7 @@
 #include <unistd.h>
 #include <memory>
 #include <cstring>
+#include <algorithm>
 
 // Include mocks before the actual headers
 #include "wayland-server.h"
@@ -44,6 +45,7 @@
 
 // Include the header under test
 #include "westeros-simpleshell.h"
+#include "simpleshell-mock-control.h"
 
 // Extern declarations for STATIC_TEST functions (visible in UNIT_TEST builds)
 #ifdef UNIT_TEST
@@ -81,6 +83,8 @@ public:
     MOCK_METHOD(void, get_status, (void* userData, uint32_t surfaceId, bool* visible, int32_t* x, int32_t* y, int32_t* width, int32_t* height, float* opacity, float* zorder), ());
     MOCK_METHOD(void, set_focus, (void* userData, uint32_t surfaceId), ());
     MOCK_METHOD(void, set_scale, (void* userData, uint32_t surfaceId, float scaleX, float scaleY), ());
+    MOCK_METHOD(void, get_popup, (void* userData, uint32_t surfaceId, uint32_t parentSurfaceId, int32_t x, int32_t y, int32_t width, int32_t height), ());
+    MOCK_METHOD(void, is_surface_popup, (void* userData, uint32_t surfaceId, bool* popup, uint32_t* parentSurfaceId), ());
 };
 
 // Static callback wrappers - these bridge C callbacks to C++ mock methods
@@ -2000,6 +2004,215 @@ TEST_F(WesterosSimpleShellTest, DISABLED_MultipleShellClients_PartialCleanup) {
     struct wl_resource* resource1 = wl_resource_create(client1, &wl_simple_shell_interface, 1, 1);
     wl_resource_set_user_data(resource1, shell);
     WstSimpleShellNotifySurfaceCreated(shell, client1, resource1, 999);
+}
+
+class SimpleShellProtocolTest : public WesterosSimpleShellTest {
+protected:
+    void SetUp() override {
+        simpleshell_mock::reset();
+        WesterosSimpleShellTest::SetUp();
+        ASSERT_NE(nullptr, shell);
+        ON_CALL(mockCallbacks, get_name(_, _, _))
+            .WillByDefault([](void*, uint32_t, const char **name) { *name = nullptr; });
+        ON_CALL(mockCallbacks, get_status(_, _, _, _, _, _, _, _, _))
+            .WillByDefault([](void*, uint32_t, bool *visible, int32_t *x, int32_t *y,
+                              int32_t *width, int32_t *height, float *opacity, float *zorder) {
+                *visible = true;
+                *x = 10; *y = 20; *width = 640; *height = 480;
+                *opacity = 0.5f; *zorder = 0.25f;
+            });
+        simpleshell_mock::setTimeMillis(10000);
+    }
+
+    void TearDown() override {
+        for (auto it = resources.rbegin(); it != resources.rend(); ++it)
+            wl_resource_destroy(*it);
+        WesterosSimpleShellTest::TearDown();
+        simpleshell_mock::reset();
+    }
+
+    wl_resource* bind(wl_client *client, uint32_t id) {
+        wstSimpleShellBind(client, shell, 3, id);
+        auto *resource = simpleshell_mock::lastResource();
+        if (resource) resources.push_back(resource);
+        return resource;
+    }
+
+    wl_resource* createSurface(wl_client *client, uint32_t id) {
+        auto *surface = wl_resource_create(client, nullptr, 1, id);
+        if (surface) {
+            resources.push_back(surface);
+            WstSimpleShellNotifySurfaceCreated(shell, client, surface, id);
+        }
+        return surface;
+    }
+
+    void destroyResource(wl_resource *resource) {
+        resources.erase(std::remove(resources.begin(), resources.end(), resource), resources.end());
+        wl_resource_destroy(resource);
+    }
+
+    std::vector<simpleshell_mock::Event> events(uint32_t opcode) {
+        std::vector<simpleshell_mock::Event> result;
+        for (const auto &event : simpleshell_mock::events())
+            if (event.opcode == opcode) result.push_back(event);
+        return result;
+    }
+
+    wl_client creator{};
+    wl_client observer{};
+    std::vector<wl_resource*> resources;
+};
+
+TEST_F(SimpleShellProtocolTest, AssigningNameBroadcastsPendingCreationAndUpdatesOnlyOtherClients) {
+    auto *owner = bind(&creator, 1);
+    auto *other = bind(&observer, 2);
+    ASSERT_NE(nullptr, owner);
+    ASSERT_NE(nullptr, other);
+    EXPECT_EQ(1u, wl_resource_get_version(owner));
+    auto *surface = createSurface(&creator, 10);
+    ASSERT_NE(nullptr, surface);
+    auto ids = events(WL_SIMPLE_SHELL_SURFACE_ID);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(owner, ids[0].resource);
+    EXPECT_EQ(surface, ids[0].surface);
+    EXPECT_EQ(10u, ids[0].surfaceId);
+    EXPECT_TRUE(events(WL_SIMPLE_SHELL_SURFACE_CREATED).empty());
+    EXPECT_EQ(2000, simpleshell_mock::timerDelay(display));
+
+    ON_CALL(mockCallbacks, get_name(_, _, _))
+        .WillByDefault([](void*, uint32_t, const char **name) { *name = "named-surface"; });
+    EXPECT_CALL(mockCallbacks, set_name(testUserData, 10, StrEq("named-surface")));
+    simple_shell_interface.set_name(&creator, owner, 10, "named-surface");
+
+    auto created = events(WL_SIMPLE_SHELL_SURFACE_CREATED);
+    ASSERT_EQ(2u, created.size());
+    EXPECT_EQ(owner, created[0].resource);
+    EXPECT_EQ(other, created[1].resource);
+    EXPECT_EQ("named-surface", created[0].name);
+    auto status = events(WL_SIMPLE_SHELL_SURFACE_STATUS);
+    ASSERT_EQ(1u, status.size());
+    EXPECT_EQ(other, status[0].resource);
+    EXPECT_EQ(10u, status[0].surfaceId);
+    EXPECT_EQ("named-surface", status[0].name);
+    EXPECT_EQ((std::vector<int64_t>{1, 10, 20, 640, 480, 128, 64}), status[0].values);
+    EXPECT_EQ(0, simpleshell_mock::fireTimer(display));
+    EXPECT_EQ(2u, events(WL_SIMPLE_SHELL_SURFACE_CREATED).size());
+}
+
+TEST_F(SimpleShellProtocolTest, TimerDrainsExpiredCreationsAndRearmsForTheRemainingDelay) {
+    ASSERT_NE(nullptr, bind(&creator, 1));
+    ASSERT_NE(nullptr, createSurface(&creator, 10));
+    ASSERT_NE(nullptr, createSurface(&creator, 11));
+    simpleshell_mock::setTimeMillis(10500);
+    ASSERT_NE(nullptr, createSurface(&creator, 12));
+
+    simpleshell_mock::setTimeMillis(12000);
+    EXPECT_EQ(0, simpleshell_mock::fireTimer(display));
+    auto created = events(WL_SIMPLE_SHELL_SURFACE_CREATED);
+    ASSERT_EQ(2u, created.size());
+    EXPECT_EQ(10u, created[0].surfaceId);
+    EXPECT_EQ(11u, created[1].surfaceId);
+    EXPECT_EQ("noname", created[0].name);
+    EXPECT_EQ(500, simpleshell_mock::timerDelay(display));
+
+    simpleshell_mock::setTimeMillis(12500);
+    EXPECT_EQ(0, simpleshell_mock::fireTimer(display));
+    created = events(WL_SIMPLE_SHELL_SURFACE_CREATED);
+    ASSERT_EQ(3u, created.size());
+    EXPECT_EQ(12u, created[2].surfaceId);
+    EXPECT_EQ(0, simpleshell_mock::fireTimer(display));
+    EXPECT_EQ(3u, events(WL_SIMPLE_SHELL_SURFACE_CREATED).size());
+}
+
+TEST_F(SimpleShellProtocolTest, DestroyedShellResourceReceivesNoFurtherLifecycleEvents) {
+    auto *owner = bind(&creator, 1);
+    auto *other = bind(&observer, 2);
+    ASSERT_NE(nullptr, owner);
+    ASSERT_NE(nullptr, other);
+    destroyResource(other);
+    ASSERT_NE(nullptr, createSurface(&observer, 10));
+    auto created = events(WL_SIMPLE_SHELL_SURFACE_CREATED);
+    ASSERT_EQ(1u, created.size());
+    EXPECT_EQ(owner, created[0].resource);
+    EXPECT_EQ("noname", created[0].name);
+
+    WstSimpleShellNotifySurfaceDestroyed(shell, &observer, 10);
+    auto destroyed = events(WL_SIMPLE_SHELL_SURFACE_DESTROYED);
+    ASSERT_EQ(1u, destroyed.size());
+    EXPECT_EQ(owner, destroyed[0].resource);
+    EXPECT_EQ(10u, destroyed[0].surfaceId);
+    EXPECT_EQ("noname", destroyed[0].name);
+    simpleshell_mock::clearEvents();
+    simple_shell_interface.get_surfaces(&creator, owner);
+    EXPECT_TRUE(events(WL_SIMPLE_SHELL_SURFACE_STATUS).empty());
+    EXPECT_EQ(1u, events(WL_SIMPLE_SHELL_GET_SURFACES_DONE).size());
+}
+
+TEST_F(SimpleShellProtocolTest, PopupRequestsForwardGeometryAndReturnParentDetails) {
+    auto *owner = bind(&creator, 1);
+    auto *other = bind(&observer, 2);
+    ASSERT_NE(nullptr, owner);
+    ASSERT_NE(nullptr, other);
+    callbacks.get_popup = [](void *data, uint32_t id, uint32_t parent,
+                             int32_t x, int32_t y, int32_t width, int32_t height) {
+        g_mockCallbacks->get_popup(data, id, parent, x, y, width, height);
+    };
+    callbacks.is_surface_popup = [](void *data, uint32_t id, bool *popup, uint32_t *parent) {
+        g_mockCallbacks->is_surface_popup(data, id, popup, parent);
+    };
+    EXPECT_CALL(mockCallbacks, get_popup(testUserData, 10, 20, -5, 7, 100, 50));
+    simple_shell_interface.get_popup(&creator, owner, 10, 20, -5, 7, 100, 50);
+    auto status = events(WL_SIMPLE_SHELL_SURFACE_STATUS);
+    ASSERT_EQ(1u, status.size());
+    EXPECT_EQ(other, status[0].resource);
+    EXPECT_EQ(10u, status[0].surfaceId);
+
+    EXPECT_CALL(mockCallbacks, is_surface_popup(testUserData, 10, _, _))
+        .WillOnce([](void*, uint32_t, bool *popup, uint32_t *parent) {
+            *popup = true; *parent = 20;
+        });
+    simple_shell_interface.is_surface_popup(&creator, owner, 10);
+    auto details = events(WL_SIMPLE_SHELL_POPUP_DETAILS);
+    ASSERT_EQ(1u, details.size());
+    EXPECT_EQ(owner, details[0].resource);
+    EXPECT_EQ(10u, details[0].surfaceId);
+    EXPECT_EQ((std::vector<int64_t>{20, 1}), details[0].values);
+}
+
+TEST_F(SimpleShellProtocolTest, MissingPopupCallbacksReturnNonPopupDetailsWithoutBroadcasting) {
+    auto *owner = bind(&creator, 1);
+    ASSERT_NE(nullptr, owner);
+    simple_shell_interface.get_popup(&creator, owner, 10, 20, 0, 0, 100, 50);
+    EXPECT_TRUE(simpleshell_mock::events().empty());
+    simple_shell_interface.is_surface_popup(&creator, owner, 10);
+    auto details = events(WL_SIMPLE_SHELL_POPUP_DETAILS);
+    ASSERT_EQ(1u, details.size());
+    EXPECT_EQ((std::vector<int64_t>{0, 0}), details[0].values);
+}
+
+TEST_F(SimpleShellProtocolTest, FailedBindingReportsNoMemoryAndDoesNotRegisterTheClient) {
+    simpleshell_mock::failNextResourceCreate();
+    EXPECT_EQ(nullptr, bind(&creator, 1));
+    EXPECT_EQ(1, simpleshell_mock::clientNoMemoryCount());
+    ASSERT_NE(nullptr, createSurface(&creator, 10));
+    EXPECT_TRUE(simpleshell_mock::events().empty());
+
+    auto *owner = bind(&creator, 2);
+    ASSERT_NE(nullptr, owner);
+    simple_shell_interface.get_surfaces(&creator, owner);
+    EXPECT_EQ(1u, events(WL_SIMPLE_SHELL_SURFACE_STATUS).size());
+}
+
+TEST_F(SimpleShellProtocolTest, InitializationFailsWithoutEventLoopOrTimerAndCanRetry) {
+    wl_display unknownDisplay{};
+    EXPECT_EQ(nullptr, WstSimpleShellInit(&unknownDisplay, &callbacks, testUserData));
+    simpleshell_mock::failNextTimerCreate();
+    EXPECT_EQ(nullptr, WstSimpleShellInit(display, &callbacks, testUserData));
+    auto *retry = WstSimpleShellInit(display, &callbacks, testUserData);
+    ASSERT_NE(nullptr, retry);
+    WstSimpleShellUninit(retry);
+    EXPECT_EQ(0, simpleshell_mock::fireTimer(display));
 }
 
 /*

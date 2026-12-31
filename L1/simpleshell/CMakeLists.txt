@@ -139,6 +139,7 @@ if(GTest_Found OR TARGET GTest::gtest)
     target_compile_definitions(test_simpleshell_l1 PRIVATE
         UNIT_TEST
     )
+    target_link_options(test_simpleshell_l1 PRIVATE "-Wl,--wrap=gettimeofday")
     
     # Enable coverage if requested
     if(ENABLE_COVERAGE)
