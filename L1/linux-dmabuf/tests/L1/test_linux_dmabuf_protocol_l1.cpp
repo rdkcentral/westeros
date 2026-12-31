@@ -701,6 +701,45 @@ TEST_F(DmabufProtocolTest, UsedParams_SecondCreateIsRejectedAndFirstBufferSurviv
    EXPECT_FALSE(isClosed(fd));
 }
 
+TEST_F(DmabufProtocolTest, UsedParams_AfterCreateImmed_RejectsReuseAndKeepsBufferFd)
+{
+   struct wl_resource *params = newParams();
+   ASSERT_NE(nullptr, params);
+   int fd = openFd();
+   int lateFd = openFd();
+   ASSERT_GE(fd, 0);
+   ASSERT_GE(lateFd, 0);
+   add(params, fd, 0);
+   createImmed(params, 901, 640, 480);
+   ASSERT_TRUE(dmabuf_mock::errors().empty());
+   struct wl_resource *bufferResource = createdBufferResource(params);
+   ASSERT_NE(nullptr, bufferResource);
+
+   add(params, lateFd, 1);
+   create(params, 320, 240);
+   createImmed(params, 902, 320, 240);
+
+   ASSERT_EQ(3u, dmabuf_mock::errors().size());
+   for (uint32_t error : dmabuf_mock::errors())
+   {
+      EXPECT_EQ(kErrAlreadyUsed, error);
+   }
+   EXPECT_EQ(0, dmabuf_mock::createdCount());
+   EXPECT_EQ(0, dmabuf_mock::failedCount());
+   EXPECT_EQ(bufferResource, dmabuf_mock::lastResource());
+   EXPECT_TRUE(isClosed(lateFd));
+   EXPECT_FALSE(isClosed(fd));
+   struct wl_ldb_buffer *buffer = WstLDBBufferGet(bufferResource);
+   ASSERT_NE(nullptr, buffer);
+   EXPECT_EQ(640, WstLDBBufferGetWidth(buffer));
+   EXPECT_EQ(fd, WstLDBBufferGetFd(buffer));
+
+   destroy(params);
+   EXPECT_FALSE(isClosed(fd));
+   destroy(bufferResource);
+   EXPECT_TRUE(isClosed(fd));
+}
+
 TEST_F(DmabufProtocolTest, FailedCreate_LeavesParamsUsed)
 {
    struct wl_resource *params = newParams();

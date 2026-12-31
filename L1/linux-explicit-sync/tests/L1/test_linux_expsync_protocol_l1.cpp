@@ -630,3 +630,23 @@ TEST_F(ExpSyncProtocolTest, ReleaseDestroyedFirst_SurfaceDestructionDoesNotTouch
 
    EXPECT_EQ(0, mock_get_protocol_error_count());
 }
+
+TEST_F(ExpSyncProtocolTest, SurfaceDestroyedFirst_ImmediateReleaseIsDeliveredOnlyOnce)
+{
+   ASSERT_NE(nullptr, createSyncObject());
+   getRelease(kReleaseId);
+   WstExplicitSync sync;
+   WstLExpSyncCopy(&sync, &surface->createdBufferSync);
+   ASSERT_NE(nullptr, sync.bufferRelease);
+   ASSERT_EQ(-1, sync.bufferRelease->renderFenceFd);
+
+   destroySurface();
+   EXPECT_EQ(nullptr, sync.bufferRelease->surface);
+   WstLExpSyncFireRelease(&sync);
+   EXPECT_EQ(nullptr, sync.bufferRelease);
+   WstLExpSyncFireRelease(&sync);
+
+   EXPECT_EQ(1, mock_expsync_immediate_count());
+   EXPECT_EQ(0, mock_expsync_fenced_count());
+   EXPECT_EQ(0, mock_get_protocol_error_count());
+}

@@ -575,6 +575,36 @@ TEST_F(SimpleBufferProtocolTest, CreateBuffer_BufferResourceAllocationFails_Post
    EXPECT_EQ(nullptr, sb_mock::lastResource());
 }
 
+TEST_F(SimpleBufferProtocolTest, CreatePlanarBuffer_BufferResourceAllocationFails_PostsNoMemory)
+{
+   sb_mock::failResourceCreate(1);
+
+   createPlanar(7, 0xABCD, WL_SB_FORMAT_YUV420);
+
+   EXPECT_EQ(1, sb_mock::resourceNoMemoryCount());
+   EXPECT_TRUE(sb_mock::errors().empty());
+   EXPECT_EQ(nullptr, sb_mock::lastResource());
+   EXPECT_EQ(0, gCb.releaseCalls);
+}
+
+TEST_F(SimpleBufferProtocolTest, CreatePlanarBufferFd_BufferResourceAllocationFails_ClosesOnlyTransferredFd)
+{
+   int transferredFd = openFd();
+   int unrelatedFd = openFd();
+   ASSERT_GE(transferredFd, 0);
+   ASSERT_GE(unrelatedFd, 0);
+   sb_mock::failResourceCreate(1);
+
+   createPlanarFd(7, transferredFd, WL_SB_FORMAT_NV12);
+
+   EXPECT_EQ(1, sb_mock::resourceNoMemoryCount());
+   EXPECT_TRUE(sb_mock::errors().empty());
+   EXPECT_EQ(nullptr, sb_mock::lastResource());
+   EXPECT_EQ(0, gCb.releaseCalls);
+   EXPECT_TRUE(isClosed(transferredFd));
+   EXPECT_FALSE(isClosed(unrelatedFd));
+}
+
 TEST_F(SimpleBufferProtocolTest, DestroyWithoutUse_ReleasesOnceAndKeepsOtherBuffersFds)
 {
    int fdA = openFd();
