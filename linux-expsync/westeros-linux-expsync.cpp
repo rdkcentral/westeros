@@ -25,7 +25,17 @@
 
 #include "westeros-linux-expsync.h"
 
-#ifdef UNIT_TEST
+/*
+ * Under UNIT_TEST this file is normally built on its own against stub
+ * WstContext / WstSurface types (L1/linux-explicit-sync).  westeros-compositor.cpp
+ * #includes it and defines WST_LEXPSYNC_IN_COMPOSITOR first, so there it uses
+ * the compositor's own types, in tests as in production.
+ */
+#if defined(UNIT_TEST) && !defined(WST_LEXPSYNC_IN_COMPOSITOR)
+#define WST_LEXPSYNC_STANDALONE_TEST
+#endif
+
+#ifdef WST_LEXPSYNC_STANDALONE_TEST
 #include "wayland-stubs.h"
 #include "linux-explicit-synchronization-unstable-v1-server-protocol.h"
 #include "sync-file-stubs.h"
@@ -38,7 +48,7 @@
 #include "linux-explicit-synchronization-unstable-v1-server-protocol.h"
 #endif
 
-#ifdef UNIT_TEST
+#ifdef WST_LEXPSYNC_STANDALONE_TEST
 typedef struct _WstContext {
    struct wl_display *display;
    void *lexpsync;
@@ -62,10 +72,21 @@ struct wl_lexpsync
    struct wl_global *wl_lexpsync_global;
 };
 
-#ifdef UNIT_TEST
+#ifdef WST_LEXPSYNC_STANDALONE_TEST
 #define WST_L_EXPSYNC_TESTABLE extern
+
+// Standalone tests have no renderer, so nothing can hold an imported buffer_release.
+static void wstSurfaceDropImportedRelease( WstSurface *surface, WstExplicitSyncBufferRelease *bufferRelease )
+{
+   (void)surface;
+   (void)bufferRelease;
+}
 #else
 #define WST_L_EXPSYNC_TESTABLE static
+
+// Provided by westeros-compositor.cpp: withdraws bufferRelease from the renderer
+// if the renderer still holds it.
+static void wstSurfaceDropImportedRelease( WstSurface *surface, WstExplicitSyncBufferRelease *bufferRelease );
 #endif
 
 WST_L_EXPSYNC_TESTABLE bool wstLExpSyncFileIsValid(int fd)
@@ -107,6 +128,11 @@ WST_L_EXPSYNC_TESTABLE void wstLExpSyncBufferRelease(struct wl_resource *resourc
     */
    if (surface)
    {
+      /*
+       * The renderer may still hold this buffer_release and write its render
+       * fence into it from the render thread: withdraw it before it is freed.
+       */
+      wstSurfaceDropImportedRelease(surface, bufferRelease);
       if (surface->createdBufferSync.bufferRelease == bufferRelease)  surface->createdBufferSync.bufferRelease= NULL;
       if (surface->attachedBufferSync.bufferRelease == bufferRelease) surface->attachedBufferSync.bufferRelease= NULL;
       if (surface->detachedBufferSync.bufferRelease == bufferRelease) surface->detachedBufferSync.bufferRelease= NULL;
