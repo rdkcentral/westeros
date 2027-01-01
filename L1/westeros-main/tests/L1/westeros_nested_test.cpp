@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include "westeros-compositor.h"
 #include "westeros-nested.h"
+#include "westeros-nested.cpp"
 
 using namespace testing;
 
@@ -485,6 +486,66 @@ TEST_F(WesterosNestedL1Test, AttachAndCommitClone_MissingBuffersNoOp) {
             WstNestedConnectionDestroySurface(nestedConnection, surface);
         }
     }
+}
+
+TEST_F(WesterosNestedL1Test, BufferRelease_QueuesCleanupAndClearsSurfaceBookkeeping) {
+    WstNestedConnection connection = {};
+    ASSERT_EQ(0, pthread_mutex_init(&connection.buffersToReleaseMutex, nullptr));
+
+    struct wl_surface *surface = reinterpret_cast<struct wl_surface*>(0x1);
+    struct wl_buffer *buffer = reinterpret_cast<struct wl_buffer*>(0x2);
+    WstNestedSurfaceInfo surfaceInfo = {};
+    surfaceInfo.surface = surface;
+    surfaceInfo.buffer = buffer;
+
+    bufferInfo *bufferState = static_cast<bufferInfo*>(calloc(1, sizeof(bufferInfo)));
+    ASSERT_NE(nullptr, bufferState);
+    bufferState->nc = &connection;
+    bufferState->surface = surface;
+    bufferState->bufferRemote = nullptr;
+    wl_list_init(&bufferState->bufferRemoteDestroyListener.link);
+    connection.surfaceInfoMap[surface] = &surfaceInfo;
+
+    buffer_release(bufferState, buffer);
+
+    EXPECT_EQ(nullptr, surfaceInfo.buffer);
+    ASSERT_EQ(1u, connection.buffersToRelease.size());
+    EXPECT_EQ(surface, connection.buffersToRelease[0].surface);
+    EXPECT_EQ(nullptr, connection.buffersToRelease[0].bufferRemote);
+    EXPECT_EQ(bufferState, connection.buffersToRelease[0].binfo);
+
+    WstNestedConnectionReleaseRemoteBuffers(&connection);
+    EXPECT_TRUE(connection.buffersToRelease.empty());
+    connection.surfaceInfoMap.clear();
+    pthread_mutex_destroy(&connection.buffersToReleaseMutex);
+}
+
+TEST_F(WesterosNestedL1Test, BufferRelease_QueuesCleanupWhenSurfaceInfoIsMissing) {
+    WstNestedConnection connection = {};
+    ASSERT_EQ(0, pthread_mutex_init(&connection.buffersToReleaseMutex, nullptr));
+
+    struct wl_surface *surface = reinterpret_cast<struct wl_surface*>(0x1);
+    bufferInfo *bufferState = static_cast<bufferInfo*>(calloc(1, sizeof(bufferInfo)));
+    ASSERT_NE(nullptr, bufferState);
+    bufferState->nc = &connection;
+    bufferState->surface = surface;
+    bufferState->bufferRemote = reinterpret_cast<struct wl_resource*>(0x3);
+    wl_list_init(&bufferState->bufferRemoteDestroyListener.link);
+
+    buffer_remote_destroy_notify(&bufferState->bufferRemoteDestroyListener, nullptr);
+    EXPECT_EQ(nullptr, bufferState->bufferRemote);
+    EXPECT_TRUE(wl_list_empty(&bufferState->bufferRemoteDestroyListener.link));
+
+    buffer_release(bufferState, reinterpret_cast<struct wl_buffer*>(0x2));
+
+    ASSERT_EQ(1u, connection.buffersToRelease.size());
+    EXPECT_EQ(surface, connection.buffersToRelease[0].surface);
+    EXPECT_EQ(nullptr, connection.buffersToRelease[0].bufferRemote);
+    EXPECT_EQ(bufferState, connection.buffersToRelease[0].binfo);
+
+    WstNestedConnectionReleaseRemoteBuffers(&connection);
+    EXPECT_TRUE(connection.buffersToRelease.empty());
+    pthread_mutex_destroy(&connection.buffersToReleaseMutex);
 }
 
 TEST_F(WesterosNestedL1Test, ReleaseRemoteBuffers_ValidConnection) {

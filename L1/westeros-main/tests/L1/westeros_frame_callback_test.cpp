@@ -318,3 +318,47 @@ TEST_F(WesterosFrameCallbackL1Test, MixedOrder_ClientTeardown)
     EXPECT_EQ(0, mockResourceLiveCountForClient(client));
     EXPECT_TRUE(ctx->surfaceInfoMap.empty());
 }
+
+TEST_F(WesterosFrameCallbackL1Test, VpcSurfaceCannotBeAttachedTwiceToOneSurface)
+{
+    struct wl_resource *surfaceResource = createSurface(10);
+    ASSERT_NE(nullptr, surfaceResource);
+    struct wl_resource *vpcResource = wl_resource_create(client, &wl_vpc_interface, 1, 20);
+    ASSERT_NE(nullptr, vpcResource);
+    wl_resource_set_user_data(vpcResource, ctx);
+
+    wstIVpcGetVpcSurface(client, vpcResource, 21, surfaceResource);
+
+    WstSurface *surface = surfaceOf(surfaceResource);
+    ASSERT_NE(nullptr, surface->vpcSurface);
+    WstVpcSurface *attachedVpcSurface = surface->vpcSurface;
+    const size_t vpcSurfaceCount = ctx->vpcSurfaces.size();
+    const int liveResourceCount = mockResourceLiveCountForClient(client);
+
+    wstIVpcGetVpcSurface(client, vpcResource, 22, surfaceResource);
+
+    EXPECT_EQ(attachedVpcSurface, surface->vpcSurface);
+    EXPECT_EQ(vpcSurfaceCount, ctx->vpcSurfaces.size());
+    EXPECT_EQ(liveResourceCount, mockResourceLiveCountForClient(client));
+    EXPECT_EQ(0, mockResourceInvalidDestroyCount());
+}
+
+TEST_F(WesterosFrameCallbackL1Test, VpcSurfaceCanBeAttachedToDifferentSurfaces)
+{
+    struct wl_resource *surfaceA = createSurface(10);
+    struct wl_resource *surfaceB = createSurface(11);
+    ASSERT_NE(nullptr, surfaceA);
+    ASSERT_NE(nullptr, surfaceB);
+    struct wl_resource *vpcResource = wl_resource_create(client, &wl_vpc_interface, 1, 20);
+    ASSERT_NE(nullptr, vpcResource);
+    wl_resource_set_user_data(vpcResource, ctx);
+
+    wstIVpcGetVpcSurface(client, vpcResource, 21, surfaceA);
+    wstIVpcGetVpcSurface(client, vpcResource, 22, surfaceB);
+
+    EXPECT_NE(nullptr, surfaceOf(surfaceA)->vpcSurface);
+    EXPECT_NE(nullptr, surfaceOf(surfaceB)->vpcSurface);
+    EXPECT_NE(surfaceOf(surfaceA)->vpcSurface, surfaceOf(surfaceB)->vpcSurface);
+    EXPECT_EQ(2u, ctx->vpcSurfaces.size());
+    EXPECT_EQ(0, mockResourceInvalidDestroyCount());
+}
