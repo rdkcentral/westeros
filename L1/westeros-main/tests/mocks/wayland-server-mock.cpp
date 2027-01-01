@@ -190,6 +190,7 @@ wl_resource* wl_resource_create(wl_client *client, const wl_interface *interface
     resource->id = id;
     resource->data = nullptr;
     resource->destroy = nullptr;
+    wl_list_init(&resource->destroy_signal);
     g_liveResources[resource] = true;
     return resource;
 }
@@ -202,6 +203,18 @@ void wl_resource_destroy(wl_resource *resource) {
         return;
     }
     g_liveResources.erase(live);
+    // As libwayland: notify destroy listeners before the destructor runs, each
+    // listener unlinked and re-initialised first so it may remove itself again.
+    while (resource->destroy_signal.next && !wl_list_empty(&resource->destroy_signal)) {
+        wl_list *pos = resource->destroy_signal.next;
+        wl_listener *listener;
+        listener = wl_container_of(pos, listener, link);
+        wl_list_remove(pos);
+        wl_list_init(pos);
+        if (listener->notify) {
+            listener->notify(listener, resource);
+        }
+    }
     if (resource->destroy) {
         ++g_destructorCallsByInterface[resource->interface];
         resource->destroy(resource);
@@ -503,8 +516,11 @@ void wl_client_add_destroy_listener(wl_client *client, wl_listener *listener) {
 
 // Resource functions
 void wl_resource_add_destroy_listener(wl_resource *resource, wl_listener *listener) {
-    (void)resource;
-    (void)listener;
+    if (!resource || !listener) return;
+    if (!resource->destroy_signal.next) {
+        wl_list_init(&resource->destroy_signal);
+    }
+    wl_list_insert(resource->destroy_signal.prev, &listener->link);
 }
 
 wl_list* wl_resource_get_link(wl_resource *resource) {
