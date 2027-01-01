@@ -129,9 +129,7 @@ void wl_registry_destroy(wl_registry *registry) {
 // Compositor functions
 wl_surface* wl_compositor_create_surface(wl_compositor *compositor) {
     (void)compositor;
-    // Return a mock surface object instead of nullptr
-    static wl_surface mockSurface;
-    return &mockSurface;
+    return new wl_surface{};
 }
 
 void wl_compositor_destroy(wl_compositor *compositor) {
@@ -159,7 +157,7 @@ void wl_surface_commit(wl_surface *surface) {
 }
 
 void wl_surface_destroy(wl_surface *surface) {
-    (void)surface;
+    delete surface;
 }
 
 // Output functions

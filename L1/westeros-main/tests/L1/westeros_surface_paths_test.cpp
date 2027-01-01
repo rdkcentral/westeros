@@ -143,6 +143,8 @@ protected:
         }
         free(clientInfo);
         delete client;
+	// Tests may temporarily mark the owning compositor as virtual.
+        if (wctx) wctx->isVirtual = false;
         WstCompositorDestroy(wctx);
     }
 
@@ -1972,6 +1974,8 @@ TEST_F(WesterosSurfacePathsTest, RegionAndSurfaceUnsupportedProtocolsStaySafe)
 
 TEST_F(WesterosSurfacePathsTest, RepeaterShmLifecycleCreatesResizesAndDestroysPoolBuffer)
 {
+    ctx->display = wl_display_create();
+    ASSERT_NE(nullptr, ctx->display);
     ctx->isRepeater = true;
     ctx->nc = WstNestedConnectionCreate(wctx, "wayland-0", 1920, 1080, nullptr, ctx);
     ASSERT_NE(nullptr, ctx->nc);
@@ -2241,6 +2245,40 @@ TEST_F(WesterosSurfacePathsTest, SimpleShellScaleAndTimingHelpersExecute)
     simpleShellSetScale(ctx, surface->surfaceId, 1.25f, 0.75f);
     simpleShellSetScale(ctx, surface->surfaceId + 100000, 1.0f, 1.0f);
     EXPECT_GT(GetTimeUS(), 0LL);
+}
+
+TEST_F(WesterosSurfacePathsTest, SurfaceNameCanBeReplacedAndReusedAsInput)
+{
+    auto *surface = createSurface();
+    ASSERT_NE(nullptr, surface);
+    simpleShellSetName(ctx, surface->surfaceId, "first");
+    simpleShellSetName(ctx, surface->surfaceId, "second");
+    EXPECT_STREQ("second", surface->name);
+    simpleShellSetName(ctx, surface->surfaceId, surface->name);
+    EXPECT_STREQ("second", surface->name);
+}
+
+TEST_F(WesterosSurfacePathsTest, ChildStdoutMonitorForwardsOutputAndClosesPipe)
+{
+    int descriptors[2];
+    ASSERT_EQ(0, pipe(descriptors));
+    const char output[] = "child output\nsecond line\n";
+    EXPECT_EQ(static_cast<ssize_t>(sizeof(output) - 1),
+              write(descriptors[WstPipeDescriptor_ChildWrite], output, sizeof(output) - 1));
+    testing::internal::CaptureStdout();
+    wstMonitorChildProcessStdout(descriptors);
+    EXPECT_EQ(output, testing::internal::GetCapturedStdout());
+    errno = 0;
+    EXPECT_EQ(-1, fcntl(descriptors[WstPipeDescriptor_ParentRead], F_GETFD));
+    EXPECT_EQ(EBADF, errno);
+}
+
+TEST_F(WesterosSurfacePathsTest, ChildStdoutMonitorReportsReadFailure)
+{
+    int descriptors[2] = {-1, -1};
+    testing::internal::CaptureStderr();
+    wstMonitorChildProcessStdout(descriptors);
+    EXPECT_NE(std::string::npos, testing::internal::GetCapturedStderr().find("read failed!"));
 }
 
 TEST_F(WesterosSurfacePathsTest, DefaultCursorAndDcRegistryCallbacksAreSafeWhenObjectsAreNull)

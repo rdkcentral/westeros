@@ -51,6 +51,7 @@ static std::map<struct wl_event_source*, wl_event_loop_timer_func_t> g_timer_cal
 static std::map<struct wl_event_source*, void*> g_timer_data;
 static std::vector<simpleshell_mock::Event> g_events;
 static wl_resource *g_lastResource = nullptr;
+static std::vector<wl_resource*> g_liveResources;
 static bool g_failResource = false;
 static bool g_failTimer = false;
 static int g_clientNoMemory = 0;
@@ -58,6 +59,11 @@ static bool g_useMockTime = false;
 static long long g_timeMillis = 0;
 
 namespace simpleshell_mock {
+void destroyResources() {
+    while (!g_liveResources.empty()) {
+        wl_resource_destroy(g_liveResources.back());
+    }
+}
 void reset() {
     g_events.clear();
     g_lastResource = nullptr;
@@ -152,6 +158,7 @@ struct wl_resource* wl_resource_create(struct wl_client *client, const struct wl
         resource->version = version;
         resource->id = id;
         resource->client = client;
+	g_liveResources.push_back(resource);
     }
     g_lastResource = resource;
     return resource;
@@ -274,6 +281,15 @@ void wl_resource_post_no_memory(struct wl_resource *resource) {
 
 void wl_resource_destroy(struct wl_resource *resource) {
     if (resource) {
+        auto it = std::find(g_liveResources.begin(), g_liveResources.end(), resource);
+        if (it == g_liveResources.end()) {
+            fprintf(stderr, "Destroying unknown or already destroyed Wayland resource\n");
+            abort();
+        }
+        g_liveResources.erase(it);
+        if (resource == g_lastResource) {
+            g_lastResource = nullptr;
+        }
         if (resource->destroy) {
             resource->destroy(resource);
         }

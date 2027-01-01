@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdlib>
+#include <ostream>
 #include <string>
 #include "renderer-graphics-mock.h"
 
@@ -236,6 +237,13 @@ struct ShmCase
     std::vector<unsigned char> input;
     std::vector<unsigned char> expected;
 };
+
+// Avoid GoogleTest's raw-byte fallback, which reads struct padding.
+void PrintTo(const ShmCase& value, std::ostream* out)
+{
+    *out << "format=" << value.format << ", wayland=" << value.wayland
+         << ", glFormat=" << value.glFormat << ", type=" << value.type;
+}
 
 class ShmFormatTest : public RendererTest, public testing::WithParamInterface<ShmCase> {};
 

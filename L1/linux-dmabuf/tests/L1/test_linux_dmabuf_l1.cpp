@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include "westeros-linux-dmabuf.h"
 #include "linux-dmabuf-unstable-v1-server-protocol.h"
+#include "dmabuf-mock-control.h"
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -157,6 +158,7 @@ protected:
     }
     
     void TearDown() override {
+        dmabuf_mock::destroyResources();
         if (ldb) WstLDBUninit(ldb);
         if (display) free(display);
         if (client) free(client);
@@ -2387,7 +2389,7 @@ TEST_F(WesterosLinuxDmabufL1Test, ProtocolSim_ParamsCreateImmediate_CreatesBuffe
     
     SUCCEED() << "wstILDBParamsCreateImmed() executed successfully";
     
-    // Note: buffer is freed by wstLDBParamsCreate, so don't free it here
+    // The created wl_buffer owns buffer until client-resource teardown.
 }
 
 /**
@@ -2427,7 +2429,7 @@ TEST_F(WesterosLinuxDmabufL1Test, ProtocolSim_ParamsCreate_NonImmediateMode) {
     
     SUCCEED() << "wstILDBParamsCreate() executed successfully";
     
-    // Note: buffer is freed by wstLDBParamsCreate
+    // The created wl_buffer owns buffer until client-resource teardown.
 }
 
 /**
@@ -2554,6 +2556,7 @@ TEST_F(WesterosLinuxDmabufL1Test, ProtocolSim_ParamsAdd_AfterCreate_PostsError) 
     wl_resource_set_user_data(params_resource, buffer);
     
     // Create buffer first
+    buffer->paramsResource = params_resource;
     wstILDBParamsCreate(client, params_resource, 1920, 1080, DRM_FORMAT_ARGB8888, 0);
     
     // Now try to add another plane - should fail because params already used
@@ -2818,6 +2821,9 @@ TEST_F(WesterosLinuxDmabufL1Test, ProtocolSim_ReuseParams_ReturnsError) {
     ASSERT_NE(buffer, nullptr);
     
     buffer->ldb = ldb;
+    for (int i = 0; i < WST_LDB_MAX_PLANES; ++i) {
+        buffer->info.fd[i] = -1;
+    }
     buffer->info.fd[0] = createTempFd();
     buffer->info.planeCount = 1;
     
@@ -2834,7 +2840,8 @@ TEST_F(WesterosLinuxDmabufL1Test, ProtocolSim_ReuseParams_ReturnsError) {
     ASSERT_NE(buffer->bufferResource, nullptr);
     
     // Set buffer resource user data
-    wl_resource_set_user_data(buffer->bufferResource, buffer);
+    wl_resource_set_implementation(buffer->bufferResource, &linux_dmabuf_buffer_interface,
+                                   buffer, wstLDBDestroyBuffer);
     
     // Transfer ownership (params is now "used")
     wl_resource_set_user_data(buffer->paramsResource, NULL);
@@ -3483,13 +3490,13 @@ TEST_F(WesterosLinuxDmabufL1Test, ErrorPath_ParamsCreate_BufferAlreadyCreated_Po
 }
 
 /**
- * @brief Test params_create with mismatched plane count
+ * @brief Test params_create with contiguous planes before renderer validation
  * 
- * Objective: Verify error handling when planeCount doesn't match format
+ * Objective: Verify ownership transfer when protocol-level validation accepts the planes
  * 
- * Coverage Target: Error path in wstLDBParamsCreate() lines 194-197
+ * Coverage Target: Successful creation and ownership transfer in wstLDBParamsCreate()
  */
-TEST_F(WesterosLinuxDmabufL1Test, ErrorPath_ParamsCreate_MismatchedPlaneCount_PostsError) {
+TEST_F(WesterosLinuxDmabufL1Test, ParamsCreate_ContiguousPlanes_TransfersOwnership) {
     struct wl_ldb_buffer *buffer = (struct wl_ldb_buffer*)calloc(1, sizeof(struct wl_ldb_buffer));
     ASSERT_NE(buffer, nullptr);
     
@@ -3506,14 +3513,15 @@ TEST_F(WesterosLinuxDmabufL1Test, ErrorPath_ParamsCreate_MismatchedPlaneCount_Po
     ASSERT_NE(params_resource, nullptr);
     wl_resource_set_user_data(params_resource, buffer);
     
-    // Act - Try to create with mismatched plane count
+    buffer->paramsResource = params_resource;
+    // The protocol layer accepts contiguous planes; renderer format validation is separate.
     wstLDBParamsCreate(client, params_resource, 200, 1920, 1080, DRM_FORMAT_NV12, 0);
     
-    // Assert - Error should have been posted
-    // Note: buffer will be freed by error path
+    EXPECT_NE(nullptr, buffer->bufferResource);
+    EXPECT_EQ(nullptr, wl_resource_get_user_data(params_resource));
     wl_resource_destroy(params_resource);
     
-    SUCCEED() << "Mismatched plane count error path executed";
+    // The created wl_buffer owns buffer until client-resource teardown.
 }
 
 /**
@@ -3703,4 +3711,3 @@ int main(int argc, char **argv) {
     // (previously used _exit which bypassed atexit handlers)
     return result;
 }
-

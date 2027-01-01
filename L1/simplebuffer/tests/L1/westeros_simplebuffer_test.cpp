@@ -35,11 +35,13 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <memory>
 #include <cstring>
 
 // Include mocks before the actual headers
 #include "wayland-server.h"
+#include "simplebuffer-mock-control.h"
 #include "simplebuffer/protocol/simplebuffer-server-protocol.h"
 
 // Include the header under test
@@ -138,6 +140,7 @@ protected:
     }
 
     void TearDown() override {
+        sb_mock::destroyResources();
         if (sb) {
             WstSBUninit(sb);
         }
@@ -1856,23 +1859,16 @@ TEST_F(WesterosSimpleBufferTest, InterfaceMethod_SBDestroyBuffer_ReleasesBuffer)
     
     wstISBCreateBuffer(client, sbResource, 1, 123, 1920, 1080, 4096, WL_SB_FORMAT_ARGB8888);
     
-    // Now test the destructor
-    struct wl_resource* bufferResource = wl_resource_create(client, &wl_buffer_interface, 1, 2);
+    // Destroy the buffer actually created by the request, including its user data.
+    struct wl_resource* bufferResource = sb_mock::lastResource();
     ASSERT_NE(bufferResource, nullptr);
-    
-    // Set up buffer data (simulate a created buffer)
-    struct wl_sb_buffer* buffer = (struct wl_sb_buffer*)calloc(1, sizeof(struct wl_sb_buffer));
-    buffer->sb = sb;
-    buffer->fd[0] = -1;
-    buffer->fd[1] = -1;
-    buffer->fd[2] = -1;
-    bufferResource->data = buffer;
+    auto *buffer = static_cast<struct wl_sb_buffer*>(wl_resource_get_user_data(bufferResource));
+    ASSERT_NE(buffer, nullptr);
     
     // Expect release callback
     EXPECT_CALL(mockCallbacks, release_buffer(testUserData, buffer)).Times(1);
     
-    // Act - Call the destructor directly
-    wstSBDestroyBuffer(bufferResource);
+    wl_resource_destroy(bufferResource);
     
     // Assert - release_buffer callback should have been called
 }
@@ -1930,8 +1926,10 @@ TEST_F(WesterosSimpleBufferTest, InterfaceMethod_CreatePlanarBufferFd_CreatesBuf
     // Expect reference_buffer callback
     EXPECT_CALL(mockCallbacks, reference_buffer(testUserData, client, 0, _)).Times(1);
     
-    // Act - Pass fd (will be stored in buffer)
-    wstISBCreatePlanarBufferFd(client, resource, 1, 99, 1920, 1080, WL_SB_FORMAT_NV12,
+    int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    // The created buffer owns the descriptor.
+    wstISBCreatePlanarBufferFd(client, resource, 1, fd, 1920, 1080, WL_SB_FORMAT_NV12,
                                0, 2073600, 0,  // offsets
                                1920, 1920, 0);  // strides
     
@@ -1951,8 +1949,13 @@ TEST_F(WesterosSimpleBufferTest, InterfaceMethod_CreatePlanarBufferFd2_CreatesBu
     // Expect reference_buffer callback
     EXPECT_CALL(mockCallbacks, reference_buffer(testUserData, client, 0, _)).Times(1);
     
-    // Act - YUV420 format with 3 separate fds
-    wstISBCreatePlanarBufferFd2(client, resource, 1, 100, 101, 102, 1920, 1080, WL_SB_FORMAT_YUV420,
+    int fds[3];
+    for (int &fd : fds) {
+        fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        ASSERT_GE(fd, 0);
+    }
+    // Act - YUV420 format with 3 separate owned fds
+    wstISBCreatePlanarBufferFd2(client, resource, 1, fds[0], fds[1], fds[2], 1920, 1080, WL_SB_FORMAT_YUV420,
                                 0, 0, 0,        // offsets
                                 1920, 960, 960);  // strides
     
@@ -1972,13 +1975,52 @@ TEST_F(WesterosSimpleBufferTest, InterfaceMethod_SBCreateBuffer_AllParameters_Cr
     // Expect reference_buffer callback
     EXPECT_CALL(mockCallbacks, reference_buffer(testUserData, client, 555, _)).Times(1);
     
-    // Act - Create buffer with all parameters (handles + fds)
-    wstSBCreateBuffer(client, resource, 1, 555, 100, 101, 102, 1920, 1080, WL_SB_FORMAT_NV12,
+    int fds[3];
+    for (int &fd : fds) {
+        fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        ASSERT_GE(fd, 0);
+    }
+    // Act - Create buffer with all parameters (handles + owned fds)
+    wstSBCreateBuffer(client, resource, 1, 555, fds[0], fds[1], fds[2], 1920, 1080, WL_SB_FORMAT_NV12,
                       0, 2073600, 0,    // offsets
                       1920, 1920, 0);    // strides
     
     // Assert - callback should have been called
 }
+
+TEST_F(WesterosSimpleBufferTest, ClientDisconnectReleasesOnlyLiveBuffers) {
+    auto *resource = wl_resource_create(nullptr, &wl_sb_interface, 1, 1);
+    ASSERT_NE(nullptr, resource);
+    wl_resource_set_user_data(resource, sb);
+    wstISBCreateBuffer(nullptr, resource, 2, 123, 64, 64, 256, WL_SB_FORMAT_ARGB8888);
+    auto *first = sb_mock::lastResource();
+    ASSERT_NE(resource, first);
+    auto *firstBuffer = static_cast<wl_sb_buffer*>(wl_resource_get_user_data(first));
+    EXPECT_CALL(mockCallbacks, release_buffer(testUserData, firstBuffer)).Times(1);
+    wl_resource_destroy(first);
+    ::testing::Mock::VerifyAndClearExpectations(&mockCallbacks);
+
+    int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    wstISBCreatePlanarBufferFd(nullptr, resource, 3, fd, 64, 64, WL_SB_FORMAT_NV12,
+                             0, 4096, 0, 64, 64, 0);
+    auto *second = sb_mock::lastResource();
+    ASSERT_NE(resource, second);
+    auto *secondBuffer = static_cast<wl_sb_buffer*>(wl_resource_get_user_data(second));
+    EXPECT_CALL(mockCallbacks, release_buffer(testUserData, secondBuffer)).Times(1);
+    sb_mock::reset(); // Reset observations must not discard ownership.
+    sb_mock::destroyResources();
+    EXPECT_EQ(-1, fcntl(fd, F_GETFD));
+    EXPECT_EQ(nullptr, sb_mock::lastResource());
+    sb_mock::destroyResources();
+}
+
+#if GTEST_HAS_DEATH_TEST
+TEST_F(WesterosSimpleBufferTest, DestroyingUnownedResourceIsRejected) {
+    wl_resource unowned = {};
+    EXPECT_DEATH(wl_resource_destroy(&unowned), "unknown or already destroyed");
+}
+#endif
 
 /*
  * Test: VerifyInterfaceStructures_ContainCorrectFunctions
@@ -2006,4 +2048,3 @@ int main(int argc, char **argv) {
     // (previously used _exit which bypassed atexit handlers)
     return result;
 }
-

@@ -27,6 +27,7 @@
 #include <cstdarg>
 #include <map>
 #include <vector>
+#include <algorithm>
 #include <unistd.h>
 #include "simplebuffer-mock-control.h"
 
@@ -37,6 +38,7 @@ static int g_resourceNoMemory = 0;
 static int g_clientNoMemory = 0;
 static int g_failCreateCountdown = 0;
 static struct wl_resource *g_lastResource = NULL;
+static std::vector<struct wl_resource*> g_liveResources;
 // Export protocol interface objects referenced by the implementation and tests.
 extern "C" {
 extern const struct wl_interface wl_sb_interface = {
@@ -101,6 +103,7 @@ struct wl_resource* wl_resource_create(struct wl_client *client, const struct wl
         resource->version = version;
         resource->id = id;
         g_lastResource = resource;
+	g_liveResources.push_back(resource);
     }
     return resource;
 }
@@ -203,6 +206,12 @@ void wl_resource_post_no_memory(struct wl_resource *resource) {
 
 void wl_resource_destroy(struct wl_resource *resource) {
     if (resource) {
+        auto it = std::find(g_liveResources.begin(), g_liveResources.end(), resource);
+        if (it == g_liveResources.end()) {
+            fprintf(stderr, "Destroying unknown or already destroyed Wayland resource\n");
+            abort();
+        }
+        g_liveResources.erase(it);
         if (resource == g_lastResource) {
             g_lastResource = NULL;
         }
@@ -220,6 +229,12 @@ int wl_resource_instance_of(struct wl_resource *resource, const struct wl_interf
 
 // Test controls declared in simplebuffer-mock-control.h
 namespace sb_mock {
+
+void destroyResources() {
+    while (!g_liveResources.empty()) {
+        wl_resource_destroy(g_liveResources.back());
+    }
+}
 
 void reset() {
     g_errors.clear();

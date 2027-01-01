@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "dmabuf-mock-control.h"
+#include "linux-dmabuf-unstable-v1-server-protocol.h"
 #include "westeros-linux-dmabuf.h"
 
 extern void wstILDBParamsAdd(struct wl_client *, struct wl_resource *, int32_t,

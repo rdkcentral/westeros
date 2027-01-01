@@ -112,10 +112,14 @@ extern "C" {
     }
 
     static void mock_get_name(void* userData, uint32_t surfaceId, const char** name) {
+        *name = nullptr;
         if (g_mockCallbacks) g_mockCallbacks->get_name(userData, surfaceId, name);
     }
 
     static void mock_get_status(void* userData, uint32_t surfaceId, bool* visible, int32_t* x, int32_t* y, int32_t* width, int32_t* height, float* opacity, float* zorder) {
+        *visible = false;
+        *x = *y = *width = *height = 0;
+        *opacity = *zorder = 0.0f;
         if (g_mockCallbacks) g_mockCallbacks->get_status(userData, surfaceId, visible, x, y, width, height, opacity, zorder);
     }
 
@@ -161,6 +165,7 @@ protected:
     }
 
     void TearDown() override {
+        simpleshell_mock::destroyResources();
         if (shell) {
             WstSimpleShellUninit(shell);
         }

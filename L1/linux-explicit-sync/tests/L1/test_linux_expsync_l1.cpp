@@ -31,6 +31,7 @@
 // Include source implementation
 #include "westeros-linux-expsync.h"
 #include "westeros-context-mock.h"
+#include "expsync-mock-control.h"
 
 extern "C" {
 #include "wayland-stubs.h"
@@ -380,13 +381,17 @@ TEST_F(LinuxExpSyncL1Test, FireReleaseWithFencedRelease) {
     ASSERT_NE(nullptr, bufferRelease->resource);
     
     bufferRelease->renderFenceFd = mock_create_fence_fd();
+    const int renderFenceFd = bufferRelease->renderFenceFd;
+    wl_resource_set_implementation(bufferRelease->resource, nullptr, bufferRelease, wstLExpSyncBufferRelease);
     mockSurface->createdBufferSync.bufferRelease = bufferRelease;
     
     // Fire release (should send fenced_release)
+    mock_close_reset();
     WstLExpSyncFireRelease(&mockSurface->createdBufferSync);
     
     // Verify buffer release cleared
     EXPECT_EQ(nullptr, mockSurface->createdBufferSync.bufferRelease);
+    EXPECT_EQ(1, mock_close_count(renderFenceFd));
 }
 
 TEST_F(LinuxExpSyncL1Test, FireReleaseWithImmediateRelease) {
@@ -405,6 +410,7 @@ TEST_F(LinuxExpSyncL1Test, FireReleaseWithImmediateRelease) {
     ASSERT_NE(nullptr, bufferRelease->resource);
     
     bufferRelease->renderFenceFd = -1;  // No fence
+    wl_resource_set_implementation(bufferRelease->resource, nullptr, bufferRelease, wstLExpSyncBufferRelease);
     mockSurface->createdBufferSync.bufferRelease = bufferRelease;
     
     // Fire release (should send immediate_release)
@@ -1276,6 +1282,7 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_WithFencedRelease_SendsFencedRelease) {
     release->renderFenceFd = mock_create_fence_fd();
     release->resource = mock_create_resource(mockClient, 1);
     ASSERT_NE(nullptr, release->resource);
+    wl_resource_set_implementation(release->resource, nullptr, release, wstLExpSyncBufferRelease);
     
     bufferSync.bufferRelease = release;
     
@@ -1309,6 +1316,7 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_WithImmediateRelease_SendsImmediateReleas
     release->renderFenceFd = -1;  // No fence = immediate release
     release->resource = mock_create_resource(mockClient, 1);
     ASSERT_NE(nullptr, release->resource);
+    wl_resource_set_implementation(release->resource, nullptr, release, wstLExpSyncBufferRelease);
     
     bufferSync.bufferRelease = release;
     
@@ -1386,6 +1394,7 @@ TEST_F(LinuxExpSyncL1Test, CompleteWorkflow_SurfaceSync_Success) {
         (WstExplicitSyncBufferRelease*)calloc(1, sizeof(WstExplicitSyncBufferRelease));
     release->renderFenceFd = -1;
     release->resource = mock_create_resource(mockClient, 1);
+    wl_resource_set_implementation(release->resource, nullptr, release, wstLExpSyncBufferRelease);
     mockSurface->createdBufferSync.bufferRelease = release;
     
     // 4. Fire release
@@ -1423,6 +1432,9 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_ConsecutiveCalls_HandledSafely) {
     r2->resource = mock_create_resource(mockClient, 2);
     r3->renderFenceFd = -1;
     r3->resource = mock_create_resource(mockClient, 3);
+    wl_resource_set_implementation(r1->resource, nullptr, r1, wstLExpSyncBufferRelease);
+    wl_resource_set_implementation(r2->resource, nullptr, r2, wstLExpSyncBufferRelease);
+    wl_resource_set_implementation(r3->resource, nullptr, r3, wstLExpSyncBufferRelease);
     
     sync1.bufferRelease = r1;
     sync2.bufferRelease = r2;
@@ -1468,7 +1480,7 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_WithValidSetup_CleansUpCompletely) {
     ASSERT_NE(nullptr, bufferRelease);
     bufferRelease->resource = releaseRes;
     bufferRelease->renderFenceFd = -1;
-    wl_resource_set_user_data(releaseRes, bufferRelease);
+    wl_resource_set_implementation(releaseRes, nullptr, bufferRelease, wstLExpSyncBufferRelease);
     
     // Create explicit sync with release
     WstExplicitSync sync;
@@ -1507,7 +1519,7 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_MultipleSequential_HandlesAllCorrectly) {
         releases[i] = (WstExplicitSyncBufferRelease*)calloc(1, sizeof(WstExplicitSyncBufferRelease));
         releases[i]->resource = resources[i];
         releases[i]->renderFenceFd = -1;
-        wl_resource_set_user_data(resources[i], releases[i]);
+        wl_resource_set_implementation(resources[i], nullptr, releases[i], wstLExpSyncBufferRelease);
         
         syncs[i].acquireFenceFd = mock_create_fence_fd();
         syncs[i].bufferRelease = releases[i];
@@ -1573,7 +1585,7 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_WithInvalidNegativeFd_ClearsToMinusOne) {
     auto *bufferRelease = (WstExplicitSyncBufferRelease*)calloc(1, sizeof(WstExplicitSyncBufferRelease));
     bufferRelease->resource = mock_create_resource(mockClient, 700);
     bufferRelease->renderFenceFd = -1;
-    wl_resource_set_user_data(bufferRelease->resource, bufferRelease);
+    wl_resource_set_implementation(bufferRelease->resource, nullptr, bufferRelease, wstLExpSyncBufferRelease);
     sync.bufferRelease = bufferRelease;
     
     // Act
@@ -1594,15 +1606,14 @@ TEST_F(LinuxExpSyncL1Test, FireRelease_WithValidReleaseObject_CleansUpSafely) {
     sync.acquireFenceFd = -1;
     sync.bufferRelease = static_cast<WstExplicitSyncBufferRelease*>(calloc(1, sizeof(WstExplicitSyncBufferRelease)));
     ASSERT_NE(nullptr, sync.bufferRelease);
-    WstExplicitSyncBufferRelease *release= sync.bufferRelease;
     sync.bufferRelease->resource = wl_resource_create(mockClient, &zwp_linux_buffer_release_v1_interface, 1, 701);
     ASSERT_NE(nullptr, sync.bufferRelease->resource);
     sync.bufferRelease->renderFenceFd = -1;
+    wl_resource_set_implementation(sync.bufferRelease->resource, nullptr, sync.bufferRelease, wstLExpSyncBufferRelease);
 
     WstLExpSyncFireRelease(&sync);
 
     EXPECT_EQ(nullptr, sync.bufferRelease);
-    free(release);
 }
 
 /**
@@ -1644,7 +1655,9 @@ TEST_F(LinuxExpSyncL1Test, FdUpdate_WithSameFd_HandlesCorrectly) {
 TEST_F(LinuxExpSyncL1Test, SyncClear_WithAllComponents_ClearsEverything) {
     WstExplicitSync sync;
     sync.acquireFenceFd = mock_create_fence_fd();
-    sync.bufferRelease = (WstExplicitSyncBufferRelease*)calloc(1, sizeof(WstExplicitSyncBufferRelease));
+    const int fd = sync.acquireFenceFd;
+    WstExplicitSyncBufferRelease release = {};
+    sync.bufferRelease = &release;
     
     // Act
     WstLExpSyncClear(&sync);
@@ -1652,6 +1665,8 @@ TEST_F(LinuxExpSyncL1Test, SyncClear_WithAllComponents_ClearsEverything) {
     // Assert
     EXPECT_EQ(sync.acquireFenceFd, -1);
     EXPECT_EQ(sync.bufferRelease, nullptr);
+    // Clear only resets references; the caller still owns the original objects.
+    close(fd);
 }
 
 /**
@@ -1662,7 +1677,8 @@ TEST_F(LinuxExpSyncL1Test, SyncClear_WithAllComponents_ClearsEverything) {
 TEST_F(LinuxExpSyncL1Test, SyncMove_WithValidSource_MovesData) {
     WstExplicitSync src, dst;
     src.acquireFenceFd = mock_create_fence_fd();
-    src.bufferRelease = (WstExplicitSyncBufferRelease*)calloc(1, sizeof(WstExplicitSyncBufferRelease));
+    WstExplicitSyncBufferRelease release = {};
+    src.bufferRelease = &release;
     
     dst.acquireFenceFd = -1;
     dst.bufferRelease = nullptr;
@@ -1677,6 +1693,7 @@ TEST_F(LinuxExpSyncL1Test, SyncMove_WithValidSource_MovesData) {
     EXPECT_EQ(src.bufferRelease, nullptr);
     
     // Cleanup
+    WstLExpSyncFdClear(&dst.acquireFenceFd);
     WstLExpSyncClear(&dst);
 }
 
@@ -1766,6 +1783,8 @@ TEST_F(LinuxExpSyncL1Test, BufferRelease_WithResource_ExecutesCallback) {
     
     // Act - Call buffer release (will free bufferRelease)
     wstLExpSyncBufferRelease(resource);
+    wl_resource_set_user_data(resource, nullptr);
+    wl_resource_destroy(resource);
     
     // Note: bufferRelease is freed by wstLExpSyncBufferRelease
     SUCCEED() << "Buffer release callback executed";
@@ -1795,6 +1814,8 @@ TEST_F(LinuxExpSyncL1Test, DestroySync_WithResource_FreesSync) {
     
     // Assert - syncRes should be cleared
     EXPECT_EQ(nullptr, surface.syncRes);
+    wl_resource_set_user_data(resource, nullptr);
+    wl_resource_destroy(resource);
     SUCCEED() << "Destroy sync callback executed";
 }
 
@@ -1894,6 +1915,11 @@ TEST_F(LinuxExpSyncL1Test, InterfaceMethod_GetSynchronization_CreatesSyncResourc
     
     // Act - Get synchronization
     wstILExpSyncGetSynchronization(mockClient, expsyncResource, 200, mockSurface->resource);
+    ASSERT_NE(nullptr, mockSurface->syncRes);
+    wl_resource_destroy(mockSurface->syncRes);
+    wl_resource_destroy(mockSurface->resource);
+    mockSurface->resource = nullptr;
+    wl_resource_destroy(expsyncResource);
     
     SUCCEED() << "Get synchronization interface method executed";
 }
@@ -1942,6 +1968,8 @@ TEST_F(LinuxExpSyncL1Test, InterfaceMethod_Bind_CreatesResource) {
     
     // Act - Bind
     wstExplicitSyncBind(mockClient, lexpsync, 1, 300);
+    ASSERT_NE(nullptr, mock_get_last_resource());
+    wl_resource_destroy(mock_get_last_resource());
     
     SUCCEED() << "Explicit sync bind executed";
 }

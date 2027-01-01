@@ -668,6 +668,7 @@ TEST_F(DmabufProtocolTest, UsedParams_AddPostsAlreadyUsedAndClosesFd)
    add(params, fd, 0);
    create(params, 640, 480);
    ASSERT_TRUE(dmabuf_mock::errors().empty());
+   ASSERT_NE(nullptr, createdBufferResource(params));
 
    add(params, lateFd, 1);
 

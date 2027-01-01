@@ -39,6 +39,9 @@ namespace sb_mock
    // Clear every recorded event and pending failure.
    void reset();
 
+   // Simulate client disconnect before destroying the component; globals stay production-owned.
+   void destroyResources();
+
    // Make the nth following wl_resource_create call (1 = the next one) return NULL.
    void failResourceCreate(int nth);
 

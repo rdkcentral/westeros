@@ -28,6 +28,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <algorithm>
 
 // Mock structures are now defined in wayland-server.h
 
@@ -62,6 +63,7 @@ static std::vector<uint32_t> g_formatEvents;
 static std::vector<DmabufMockModifierEvent> g_modifierEvents;
 static int g_failCreateCountdown = 0;
 static struct wl_resource *g_lastResource = NULL;
+static std::vector<struct wl_resource*> g_liveResources;
 
 struct wl_global* wl_global_create(struct wl_display *display,
                                   const struct wl_interface *interface,
@@ -100,6 +102,7 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
         resource->version = version;
         resource->id = (id == 0) ? g_resource_id++ : id;
         g_lastResource = resource;
+	g_liveResources.push_back(resource);
     }
     return resource;
 }
@@ -107,6 +110,12 @@ struct wl_resource* wl_resource_create(struct wl_client *client,
 void wl_resource_destroy(struct wl_resource *resource)
 {
     if (resource) {
+        auto it = std::find(g_liveResources.begin(), g_liveResources.end(), resource);
+        if (it == g_liveResources.end()) {
+            fprintf(stderr, "Destroying unknown or already destroyed Wayland resource\n");
+            abort();
+        }
+        g_liveResources.erase(it);
         if (resource == g_lastResource) {
             g_lastResource = NULL;
         }
@@ -263,6 +272,13 @@ void* wl_global_get_user_data(struct wl_global *global)
 
 namespace dmabuf_mock
 {
+
+void destroyResources()
+{
+    while (!g_liveResources.empty()) {
+        wl_resource_destroy(g_liveResources.back());
+    }
+}
 
 void reset()
 {

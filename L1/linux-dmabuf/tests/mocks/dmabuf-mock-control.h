@@ -41,6 +41,9 @@ namespace dmabuf_mock
    // Clear every recorded event, pending failure and renderer setting.
    void reset();
 
+   // Simulate client disconnect before destroying the component; globals stay production-owned.
+   void destroyResources();
+
    // Make the nth following wl_resource_create call (1 = the next one) return NULL.
    void failResourceCreate(int nth);
 

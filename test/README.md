@@ -23,6 +23,22 @@ make -f Makefile.test
 ---
 # Running
 
+The CMake L1 CI gates use separate coverage, ASan/UBSan, Valgrind, and
+libFuzzer builds. The combined coverage gate requires at least 85% line
+coverage, calculated from the covered/total line counts (not the rounded
+percentage printed by lcov). Run its shell regression tests with:
+
+```sh
+bash test/check-coverage-test.sh
+```
+
+ASan leak detection and Valgrind definite/indirect leak errors remain fatal.
+CI uploads `westeros-l1-sanitizer-logs` and `westeros-l1-valgrind-logs` even
+when tests fail. The latter includes `Testing/Temporary/MemoryChecker.*.log`
+with allocation and uninitialized-value origins. Full L1, sanitizer,
+Valgrind, fuzz, and coverage validation requires Linux and the dependencies
+listed in [the L1 workflow](../.github/workflows/L1-tests.yml).
+
 Run all tests with:
 
 ./run-tests.sh plat

@@ -193,8 +193,6 @@ protected:
         if (nestedConnection) {
             WstNestedConnectionDestroy(nestedConnection);
             nestedConnection = nullptr;
-            // Give thread time to clean up to prevent race conditions in coverage mode
-            usleep(10000);  // 10ms delay
         }
         
         if (compositor) {
@@ -235,6 +233,19 @@ TEST_F(WesterosNestedL1Test, NestedConnectionCreate_NullListener) {
 
 TEST_F(WesterosNestedL1Test, NestedConnectionDestroy_NullConnection) {
     WstNestedConnectionDestroy(nullptr);
+}
+
+TEST_F(WesterosNestedL1Test, ImmediateDisconnectJoinsWorkerBeforeDestroy) {
+    for (int i = 0; i < 100; ++i) {
+        g_connectionStartedCalled = false;
+        nestedConnection = WstNestedConnectionCreate(compositor, "wayland-0", 0, 0, &listener, this);
+        ASSERT_NE(nullptr, nestedConnection);
+        WstNestedConnectionDisconnect(nestedConnection);
+        EXPECT_TRUE(g_connectionStartedCalled);
+        WstNestedConnectionDisconnect(nestedConnection);
+        WstNestedConnectionDestroy(nestedConnection);
+        nestedConnection = nullptr;
+    }
 }
 
 TEST_F(WesterosNestedL1Test, NestedConnectionDisconnect_NullConnection) {
@@ -329,6 +340,9 @@ TEST_F(WesterosNestedL1Test, MultiSurfaceCreationDestruction) {
         for (int i = 0; i < 5; i++) {
             struct wl_surface* surface = WstNestedConnectionCreateSurface(nestedConnection);
             if (surface) {
+                for (auto existing : surfaces) {
+                    EXPECT_NE(existing, surface);
+                }
                 surfaces.push_back(surface);
             }
         }

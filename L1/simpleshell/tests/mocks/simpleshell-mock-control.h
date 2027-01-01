@@ -17,6 +17,8 @@ struct Event {
 };
 
 void reset();
+// Simulate client disconnect before destroying the shell; globals stay production-owned.
+void destroyResources();
 void clearEvents();
 const std::vector<Event>& events();
 wl_resource* lastResource();
