@@ -1,0 +1,27 @@
+Westeros Release Notes
+======================
+ 
+Westeros 2.1.6 Release Notes
+------------------------------
+ 
+Date: 29 December 2026
+Tag: 2.1.6
+Changes:
+
+* Fix crash caused by double free of surface frame callback.
+* Update version string to only include hotfix when it is non-zero
+* Potential fix for pull request finding ‘Removing public version macros breaks existing consumers’
+* L1 frame callback test
+* RDKEMW-30006 : Westeros updated to ensure frame callbacks are always sent
+* RDKEMW-30006 : Update frame callback L1 tests for done on surface destroy
+* RDKEMW-30006 : Make frame done watchdog log rate limit per context
+
+Dependencies
+------------
+wayland >= 1.6.0
+libxkbcommon >= 0.8.3
+xkeyboard-config >= 2.18
+gstreamer >= 1.10.4
+EGL >= 1.4
+GLES >= 2.0
+
