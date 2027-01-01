@@ -409,6 +409,10 @@ void WstLExpSyncUninit( struct wl_lexpsync *lexpsync )
 {
    if ( lexpsync )
    {
+      if ( lexpsync->wl_lexpsync_global )
+      {
+         wl_global_destroy( lexpsync->wl_lexpsync_global );
+      }
       free( lexpsync );
    }
 }

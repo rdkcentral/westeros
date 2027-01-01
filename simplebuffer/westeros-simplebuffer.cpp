@@ -341,6 +341,10 @@ void WstSBUninit( struct wl_sb *sb )
 {
    if ( sb )
    {
+      if ( sb->wl_sb_global )
+      {
+         wl_global_destroy( sb->wl_sb_global );
+      }
       free( sb );
    }
 }

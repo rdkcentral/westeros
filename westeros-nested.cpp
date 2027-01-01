@@ -24,6 +24,8 @@
 #include <sys/socket.h>
 
 #include <map>
+#include <atomic>
+#include <new>
 #include <vector>
 
 #include "westeros-nested.h"
@@ -70,8 +72,10 @@ typedef struct _WstNestedConnection
    int nestedHeight;
    void *nestedListenerUserData;
    WstNestedConnectionListener *nestedListener;
-   bool started;
-   bool stopRequested;
+   //bool started;
+   //bool stopRequested;
+   bool threadCreated;
+   std::atomic<bool> stopRequested{false};
    pthread_t nestedThreadId;
    pthread_mutex_t buffersToReleaseMutex;
    uint32_t pointerEnterSerial;
@@ -627,7 +631,7 @@ static void* wstNestedThread( void *data )
 {
    WstNestedConnection *nc= (WstNestedConnection*)data;
    
-   nc->started= true;
+   //nc->started= true;
 
    if ( nc->nestedListener )
    {
@@ -643,7 +647,7 @@ static void* wstNestedThread( void *data )
       wl_display_flush( nc->display );
    }
  
-   nc->started= false;
+   //nc->started= false;
    if ( nc->nestedListener && !nc->stopRequested )
    {
       nc->nestedListener->connectionEnded( nc->nestedListenerUserData );
@@ -663,17 +667,20 @@ WstNestedConnection* WstNestedConnectionCreate( WstCompositor *wctx,
    bool error= false;
    int rc;
    
-   nc= (WstNestedConnection*)calloc( 1, sizeof(WstNestedConnection) );
+   //nc= (WstNestedConnection*)calloc( 1, sizeof(WstNestedConnection) );
+   nc= new (std::nothrow) WstNestedConnection();
    if ( nc )
    {
       nc->ctx= wctx;
       nc->nestedListenerUserData= userData;
       nc->nestedListener= listener;
-      
+      /*
       nc->surfaceMap= std::map<struct wl_surface*, int32_t>();
       nc->surfaceInfoMap= std::map<struct wl_surface*, WstNestedSurfaceInfo*>();
       nc->vpcSurfaceMap= std::map<struct wl_vpc_surface*, struct wl_surface*>();
       nc->buffersToRelease= std::vector<WstNestedBufferInfo>();
+      */
+
       pthread_mutex_init( &nc->buffersToReleaseMutex, 0 );
 
       nc->display= wl_display_connect( displayName );
@@ -714,8 +721,10 @@ WstNestedConnection* WstNestedConnectionCreate( WstCompositor *wctx,
          wl_display_roundtrip(nc->display);
       }
       
-      nc->started= false;
+      //nc->started= false;
       nc->stopRequested= false;
+      nc->nestedWidth= width;
+      nc->nestedHeight= height;
       rc= pthread_create( &nc->nestedThreadId, NULL, wstNestedThread, nc );
       if ( rc )
       {
@@ -724,8 +733,9 @@ WstNestedConnection* WstNestedConnectionCreate( WstCompositor *wctx,
          goto exit;
       }
    
-      nc->nestedWidth= width;
-      nc->nestedHeight= height;
+      //nc->nestedWidth= width;
+      //nc->nestedHeight= height;
+      nc->threadCreated= true;
    }
 
 exit:
@@ -746,7 +756,7 @@ void WstNestedConnectionDisconnect( WstNestedConnection *nc )
 {
    if ( nc )
    {
-      if ( nc->started )
+      if ( nc->threadCreated )
       {
          nc->stopRequested= true;
          int fd= wl_display_get_fd( nc->display );
@@ -755,6 +765,7 @@ void WstNestedConnectionDisconnect( WstNestedConnection *nc )
             shutdown( fd, SHUT_RDWR );
          }
          pthread_join( nc->nestedThreadId, NULL );
+	 nc->threadCreated= false;
       }
    }
 }
@@ -763,6 +774,7 @@ void WstNestedConnectionDestroy( WstNestedConnection *nc )
 {
    if ( nc )
    {
+      /*
       bool threadStarted= nc->started;
       if ( threadStarted )
       {
@@ -774,6 +786,8 @@ void WstNestedConnectionDestroy( WstNestedConnection *nc )
          }
          pthread_join( nc->nestedThreadId, NULL );
       }
+      */
+      WstNestedConnectionDisconnect( nc );
       if ( nc->touch )
       {
          wl_touch_destroy( nc->touch );
@@ -835,7 +849,8 @@ void WstNestedConnectionDestroy( WstNestedConnection *nc )
       }
       nc->surfaceMap.clear();
       pthread_mutex_destroy( &nc->buffersToReleaseMutex );
-      free( nc );
+      //free( nc );
+      delete nc;
    }
 }
 

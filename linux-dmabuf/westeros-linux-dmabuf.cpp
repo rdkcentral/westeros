@@ -489,6 +489,10 @@ void WstLDBUninit( struct wl_ldb *ldb )
 {
    if ( ldb )
    {
+      if ( ldb->wl_ldb_global )
+      {
+         wl_global_destroy( ldb->wl_ldb_global );
+      }
       free( ldb );
    }
 }

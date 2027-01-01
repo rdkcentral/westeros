@@ -40,6 +40,7 @@
 #include <sys/syscall.h>
 
 #include <map>
+#include <new>
 #include <vector>
 
 #include <xkbcommon/xkbcommon.h>
@@ -1221,7 +1222,8 @@ WstCompositor* WstCompositorCreate()
       wctx->outputWidth= DEFAULT_OUTPUT_WIDTH;
       wctx->outputHeight= DEFAULT_OUTPUT_HEIGHT;
 
-      ctx= (WstContext*)calloc( 1, sizeof(WstContext) );
+      //ctx= (WstContext*)calloc( 1, sizeof(WstContext) );
+      ctx= new (std::nothrow) WstContext();
       if ( ctx )
       {
          pthread_mutexattr_t attr;
@@ -1243,11 +1245,13 @@ WstCompositor* WstCompositorCreate()
 
          ctx->nextSurfaceId= 1;
 
+	 /*
          ctx->surfaceMap= std::map<int32_t, WstSurface*>();
          ctx->clientInfoMap= std::map<struct wl_client*, WstClientInfo*>();
          ctx->surfaceInfoMap= std::map<struct wl_resource*, WstSurfaceInfo*>();
          ctx->vpcSurfaces= std::vector<WstVpcSurface*>();
          ctx->modules= std::vector<WstModule*>();
+	 */
 
          ctx->xkbNames.rules= strdup("evdev");
          ctx->xkbNames.model= strdup("pc105");
@@ -1377,7 +1381,8 @@ void WstCompositorDestroy( WstCompositor *wctx )
 
       pthread_mutex_destroy( &ctx->mutex );
       
-      free( ctx );
+      //free( ctx );
+      delete ctx;
 
       free( wctx );
    }
@@ -3868,8 +3873,17 @@ static void simpleShellSetName( void* userData, uint32_t surfaceId, const char *
    WstSurface *surface= wstGetSurfaceFromSurfaceId(ctx, surfaceId);
    if ( surface )
    {
-      surface->name= strdup(name);
-      DEBUG("set surfaceId %x name to %s", surfaceId, name );
+      //surface->name= strdup(name);
+      //DEBUG("set surfaceId %x name to %s", surfaceId, name );
+      char *newName= strdup(name);
+      if ( !newName )
+      {
+         ERROR("unable to allocate surface name");
+         return;
+      }
+      free( (void*)surface->name );
+      surface->name= newName;
+      DEBUG("set surfaceId %x name to %s", surfaceId, surface->name );
    }
 }
 
@@ -6233,7 +6247,8 @@ static WstSurface* wstSurfaceCreate( WstCompositor *wctx)
    WstSurface *surface= 0;
    WstContext *ctx= wctx->ctx;
    
-   surface= (WstSurface*)calloc( 1, sizeof(WstSurface) );
+   //surface= (WstSurface*)calloc( 1, sizeof(WstSurface) );
+   surface= new (std::nothrow) WstSurface();
    if ( surface )
    {
       surface->compositor= wctx;
@@ -6275,7 +6290,8 @@ static WstSurface* wstSurfaceCreate( WstCompositor *wctx)
             ctx->surfaceMap.erase( surface->surfaceId );
             if (!ctx->betterBufferSync)
                pthread_mutex_destroy( &surface->renderMutex );
-            free( surface );
+            //free( surface );
+	    delete surface;
             surface= 0;
          }
       }
@@ -6289,7 +6305,8 @@ static WstSurface* wstSurfaceCreate( WstCompositor *wctx)
             ctx->surfaceMap.erase( surface->surfaceId );
             if (!ctx->betterBufferSync)
                pthread_mutex_destroy( &surface->renderMutex );
-            free( surface );
+            //free( surface );
+	    delete surface;
             surface= 0;
          }
 
@@ -6526,7 +6543,9 @@ static void wstSurfaceDestroy( WstSurface *surface )
    if (!ctx->betterBufferSync)
       pthread_mutex_destroy( &surface->renderMutex );
 
-   free(surface);
+   //free(surface);
+   free( (void*)surface->name );
+   delete surface;
 
    //mrolli - added new focus checks for keyboard/touch.
    //since this is new code, added a guard so that it only happens when the surface was a popup

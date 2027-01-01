@@ -22,6 +22,7 @@
 #include <sys/time.h>
 
 #include <vector>
+#include <new>
 
 #include "westeros-simpleshell.h"
 
@@ -520,7 +521,8 @@ wl_simple_shell* WstSimpleShellInit( struct wl_display *display,
    struct wl_event_loop *loop= 0;
    
    printf("westeros-simpleshell: WstSimpleShellInit: enter: display %p\n", display );
-   shell= (struct wl_simple_shell*)calloc( 1, sizeof(struct wl_simple_shell) );
+   //shell= (struct wl_simple_shell*)calloc( 1, sizeof(struct wl_simple_shell) );
+   shell= new (std::nothrow) wl_simple_shell();
    if ( !shell )
    {
       goto exit;
@@ -533,7 +535,8 @@ wl_simple_shell* WstSimpleShellInit( struct wl_display *display,
    loop= wl_display_get_event_loop(shell->display);
    if ( !loop )
    {
-      free( shell );
+      //free( shell );
+      delete shell;
       shell= 0;
       goto exit;
    }
@@ -541,7 +544,8 @@ wl_simple_shell* WstSimpleShellInit( struct wl_display *display,
    shell->delayTimer= wl_event_loop_add_timer( loop, wstSimpleShellTimeOut, shell );
    if ( !shell->delayTimer )
    {
-      free( shell );
+      //free( shell );
+      delete shell;
       shell= 0;
       goto exit;
    }
@@ -564,11 +568,14 @@ void WstSimpleShellUninit( wl_simple_shell *shell )
          shell->delayTimer= 0;
       }
       wl_global_destroy( shell->wl_simple_shell_global );
+      /*
       shell->pendingCreateBroadcast.clear();
       shell->surfaces.clear();
       shell->shells.clear();
       
       free( shell );
+      */
+      delete shell;
    }
 }
 
