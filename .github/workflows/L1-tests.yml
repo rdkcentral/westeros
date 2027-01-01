@@ -27,6 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            clang \
             cmake \
             pkg-config \
             libwayland-dev \
@@ -39,7 +40,8 @@ jobs:
             libxkbcommon-x11-dev \
             libgtest-dev \
             libgmock-dev \
-            lcov
+            lcov \
+            valgrind
 
       - name: Verify coverage tool versions
         run: |
@@ -141,6 +143,7 @@ jobs:
             --prefix "$source_root" --hierarchical \
             --title "Westeros and Protocol L1 Coverage" --legend --branch-coverage
           lcov --list coverage_combined.info
+          bash ../test/check-coverage.sh coverage_combined.info 85
 
       - name: Package combined coverage artifact
         if: always()
@@ -171,3 +174,118 @@ jobs:
           path: build/l1-artifact/
           if-no-files-found: ignore
           retention-days: 30
+
+  westeros-l1-asan-ubsan:
+    name: ASan and UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libgtest-dev libgmock-dev
+      - name: Configure ASan and UBSan build
+        env:
+          CXXFLAGS: "-Wno-error -Wno-c++20-extensions -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-format -Wno-type-limits"
+        run: |
+          cmake -S . -B build-sanitize -DENABLE_ASAN_UBSAN=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DWESTEROS_MAIN_SRC_ROOT="${GITHUB_WORKSPACE}"
+      - name: Build
+        run: cmake --build build-sanitize --parallel "$(nproc)"
+      - name: Run ASan and UBSan gate
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:strict_string_checks=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: ctest --test-dir build-sanitize -L L1 --output-on-failure
+
+  westeros-l1-tsan:
+    name: TSan threading tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libgtest-dev libgmock-dev
+      - name: Configure TSan build
+        env:
+          CXXFLAGS: "-Wno-error -Wno-c++20-extensions -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-format -Wno-type-limits"
+        run: |
+          cmake -S . -B build-tsan -DENABLE_TSAN=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_WESTEROS_MAIN_TESTS=ON -DBUILD_SIMPLESHELL_TESTS=OFF \
+            -DBUILD_SIMPLEBUFFER_TESTS=OFF -DBUILD_LINUX_DMABUF_TESTS=OFF \
+            -DBUILD_LINUX_EXPSYNC_TESTS=OFF -DWESTEROS_MAIN_SRC_ROOT="${GITHUB_WORKSPACE}"
+      - name: Build threading tests
+        run: cmake --build build-tsan --parallel "$(nproc)"
+      - name: Run TSan gate
+        env:
+          TSAN_OPTIONS: "halt_on_error=1:history_size=7"
+        run: ctest --test-dir build-tsan -L Threading --output-on-failure
+
+  westeros-l1-valgrind:
+    name: Valgrind leak gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libgtest-dev libgmock-dev valgrind
+      - name: Configure and build
+        env:
+          CXXFLAGS: "-Wno-error -Wno-c++20-extensions -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-format -Wno-type-limits"
+        run: |
+          cmake -S . -B build-valgrind -DCMAKE_BUILD_TYPE=Debug \
+            -DWESTEROS_MAIN_SRC_ROOT="${GITHUB_WORKSPACE}"
+          cmake --build build-valgrind --parallel "$(nproc)"
+      - name: Run Valgrind gate
+        run: ctest --test-dir build-valgrind -T memcheck -L L1 --output-on-failure
+
+  westeros-protocol-fuzz:
+    name: Wayland protocol fuzz gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libgtest-dev libgmock-dev
+      - name: Configure and build fuzz harnesses
+        env:
+          CC: clang
+          CXX: clang++
+          CXXFLAGS: "-Wno-error -Wno-c++20-extensions -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-format -Wno-type-limits"
+        run: |
+          cmake -S . -B build-fuzz -DENABLE_FUZZING=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DWESTEROS_MAIN_SRC_ROOT="${GITHUB_WORKSPACE}"
+          cmake --build build-fuzz --target fuzz_wl_shm fuzz_linux_dmabuf --parallel "$(nproc)"
+      - name: Run malformed request fuzzers
+        run: |
+          mkdir -p fuzz-artifacts
+          build-fuzz/L1/westeros-main/fuzz_wl_shm -runs=10000 -max_total_time=30 \
+            -artifact_prefix=fuzz-artifacts/wl-shm-
+          build-fuzz/L1/linux-dmabuf/fuzz_linux_dmabuf -runs=10000 -max_total_time=30 \
+            -artifact_prefix=fuzz-artifacts/linux-dmabuf-
+      - name: Upload fuzz findings
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wayland-protocol-fuzz-findings
+          path: fuzz-artifacts/
+          if-no-files-found: ignore

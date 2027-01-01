@@ -87,4 +87,22 @@ if(GTest_Found OR TARGET GTest::gtest)
     message(STATUS "    Tests:  ${DMABUF_TEST_DIR}/test_linux_dmabuf_l1.cpp")
 endif()
 
+if(ENABLE_FUZZING)
+    add_executable(fuzz_linux_dmabuf
+        tests/fuzz/westeros_linux_dmabuf_fuzz.cpp
+        ${LINUX_DMABUF_SOURCES}
+        ${LINUX_DMABUF_MOCK_SOURCES}
+    )
+    target_include_directories(fuzz_linux_dmabuf PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/mocks
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf
+        ${DMABUF_MOCK_DIR}
+        ${WESTEROS_MAIN_SRC_ROOT}
+    )
+    target_compile_definitions(fuzz_linux_dmabuf PRIVATE UNIT_TEST WESTEROS_TEST_MODE=1)
+    target_compile_options(fuzz_linux_dmabuf PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_linux_dmabuf PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_libraries(fuzz_linux_dmabuf PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 message(STATUS "  ✓ Linux DMA-BUF component configured")

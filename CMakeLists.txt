@@ -57,6 +57,31 @@ option(BUILD_LINUX_DMABUF_TESTS "Build Linux DMA-BUF L1 tests" ON)
 option(BUILD_LINUX_EXPSYNC_TESTS "Build Linux Explicit Sync L1 tests" ON)
 option(ENABLE_COVERAGE "Enable code coverage" OFF)
 option(ENABLE_STATIC_ANALYSIS "Enable static analysis" OFF)
+option(ENABLE_ASAN_UBSAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(ENABLE_FUZZING "Build Wayland protocol fuzz harnesses" OFF)
+
+if(ENABLE_ASAN_UBSAN AND ENABLE_TSAN)
+    message(FATAL_ERROR "ENABLE_ASAN_UBSAN and ENABLE_TSAN are mutually exclusive")
+endif()
+if(ENABLE_FUZZING AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "ENABLE_FUZZING requires a Clang compiler")
+endif()
+
+if(ENABLE_ASAN_UBSAN OR ENABLE_TSAN)
+    set(SANITIZER_FLAGS -fno-omit-frame-pointer -g)
+    if(ENABLE_ASAN_UBSAN)
+        list(APPEND SANITIZER_FLAGS -fsanitize=address,undefined)
+    else()
+        list(APPEND SANITIZER_FLAGS -fsanitize=thread)
+    endif()
+    add_compile_options(${SANITIZER_FLAGS})
+    add_link_options(${SANITIZER_FLAGS})
+endif()
+
+# Make ctest -T memcheck a strict leak gate rather than an advisory report.
+set(MEMORYCHECK_COMMAND_OPTIONS
+    "--leak-check=full --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect --error-exitcode=1")
 
 # Compiler flags
 set(CMAKE_CXX_FLAGS_DEBUG "-g -O0 -Wall -Wextra -Wpedantic")
@@ -81,6 +106,9 @@ message(STATUS "========================================")
 message(STATUS "Build Type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "C++ Standard: ${CMAKE_CXX_STANDARD}")
 message(STATUS "Coverage: ${ENABLE_COVERAGE}")
+message(STATUS "ASan+UBSan: ${ENABLE_ASAN_UBSAN}")
+message(STATUS "TSan: ${ENABLE_TSAN}")
+message(STATUS "Fuzzing: ${ENABLE_FUZZING}")
 message(STATUS "========================================")
 message(STATUS "")
 
@@ -179,7 +207,7 @@ endif()
 
 if(GTest_FOUND OR GTEST_FOUND)
     message(STATUS "✓ GoogleTest integration ready")
-    enable_testing()
+    include(CTest)
 endif()
 
 # Coverage setup

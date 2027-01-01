@@ -39,6 +39,21 @@ int main( int argc, const char **argv )
    int totalExecutable= 0;
    int totalExecuted= 0;
 
+   int fileCount= 0;
+   double minimum= 0.0;
+   const char *minimumValue= getenv("COVERAGE_MIN_PERCENT");
+
+   if ( minimumValue && *minimumValue )
+   {
+      char *end= 0;
+      minimum= strtod(minimumValue, &end);
+      if ( (end == minimumValue) || (*end != '\0') || (minimum < 0.0) || (minimum > 100.0) )
+      {
+         printf("Error: invalid COVERAGE_MIN_PERCENT value (%s)\n", minimumValue);
+         return 1;
+      }
+   }
+
    if ( argc < 2 )
    {
       showUsage();
@@ -60,16 +75,33 @@ int main( int argc, const char **argv )
 
          totalExecutable += executable;
          totalExecuted += executed;
+	 ++fileCount;
       }
       else
       {
          printf("Error: unable to open input file (%s)\n", fileName );
+	 rc= 1;
       }
    }
 
    printf("=============================================================================\n");
    printf("Overall: %d of %d : %.1f%%\n", totalExecuted, totalExecutable, (totalExecutable ? 100.0*(float)totalExecuted/(float)totalExecutable : 0.0) );
    printf("=============================================================================\n");
+
+   if ( !fileCount || !totalExecutable )
+   {
+      printf("Error: no executable coverage lines were found\n");
+      rc= 1;
+   }
+   else
+   {
+      double actual= 100.0 * (double)totalExecuted / (double)totalExecutable;
+      if ( actual + 0.0001 < minimum )
+      {
+         printf("Coverage gate failed: %.1f%% is below the required %.1f%%\n", actual, minimum);
+         rc= 1;
+      }
+   }
 
 exit:
    return rc;

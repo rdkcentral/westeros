@@ -288,7 +288,7 @@ if(GTest_FOUND OR GTEST_FOUND)
     add_test(NAME WesterosInvalidateL1Tests COMMAND test_westeros_invalidate_l1)
     set_tests_properties(WesterosInvalidateL1Tests PROPERTIES
         TIMEOUT 300
-        LABELS "L1;WesterosMain;Component"
+        LABELS "L1;WesterosMain;Component;Threading"
     )
 
     message(STATUS "    ✓ Westeros Invalidate L1 tests configured")
@@ -538,3 +538,43 @@ if(GTest_FOUND OR GTEST_FOUND)
 endif()
 
 message(STATUS "    ✓ Westeros Main test suite configured")
+
+if(ENABLE_FUZZING)
+    add_executable(fuzz_wl_shm
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/westeros_shm_fuzz.cpp
+        ${WESTEROS_MAIN_SRC_ROOT}/westeros-render.cpp
+        ${WESTEROS_MAIN_SRC_ROOT}/westeros-nested.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/wayland-server-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/wayland-client-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/simpleshell-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/egl-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/xkbcommon-mock.cpp
+        ${WESTEROS_MAIN_MOCK_DIR}/gstreamer-mock.cpp
+    )
+    target_include_directories(fuzz_wl_shm PRIVATE
+        ${WESTEROS_MAIN_SRC_ROOT}
+        ${WESTEROS_MAIN_SRC_ROOT}/simpleshell
+        ${WESTEROS_MAIN_SRC_ROOT}/simplebuffer
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-dmabuf
+        ${WESTEROS_MAIN_SRC_ROOT}/linux-expsync
+        ${WESTEROS_MAIN_MOCK_DIR}
+        ${WESTEROS_MAIN_SRC_ROOT}/protocol
+        ${CMAKE_SOURCE_DIR}/common/include
+    )
+    target_compile_definitions(fuzz_wl_shm PRIVATE UNIT_TEST USE_XDG_STABLE WESTEROS_HAVE_WAYLAND_EGL)
+    target_compile_options(fuzz_wl_shm PRIVATE
+        -fsanitize=fuzzer,address,undefined
+        -Wno-error
+        -Wno-c++20-extensions
+        -Wno-unused-function
+        -Wno-unused-parameter
+        -Wno-unused-variable
+        -Wno-missing-field-initializers
+        -Wno-format
+        -Wno-type-limits
+    )
+    target_link_options(fuzz_wl_shm PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_libraries(fuzz_wl_shm PRIVATE
+        westeros-test-common GTest::gtest GTest::gmock ${CMAKE_DL_LIBS} pthread
+    )
+endif()

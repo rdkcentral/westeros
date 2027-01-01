@@ -29,7 +29,13 @@ export GST_PLUGIN_SYSTEM_PATH=../lib/gstreamer-1.0
 #export WESTEROS_SINK_USE_ESSRMGR=1
 if [ "$2" = "valgrind" ]
 then
-  valgrind --leak-check=yes --track-origins=yes ./westeros-unittest -w $3
+  valgrind \
+    --leak-check=full \
+    --show-leak-kinds=definite,indirect \
+    --errors-for-leak-kinds=definite,indirect \
+    --track-origins=yes \
+    --error-exitcode=99 \
+    ./westeros-unittest -w "$3"
 elif [ "$2" = "gdb" ]
 then
   gdb ./westeros-unittest
@@ -41,5 +47,10 @@ popd
 unset LD_PRELOAD
 unset LD_LIBRARY_PATH
 ./get-coverage.sh $1
+coverage_result=$?
+if [ "$coverage_result" -ne 0 ]
+then
+  result=$coverage_result
+fi
 echo $result
-
+exit $result

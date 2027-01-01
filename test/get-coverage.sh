@@ -1,4 +1,7 @@
 #!/bin/bash
+
+export COVERAGE_MIN_PERCENT="${COVERAGE_MIN_PERCENT:-85}"
+status=0
 case $1 in
   brcm)
   pushd brcm
@@ -20,6 +23,7 @@ case $1 in
   gcov westeros-gl/libwesteros_gl_la-westeros-gl.cpp -o westeros-gl/.libs/ > /dev/null 2>&1
   cd ..
   ../parse-coverage westeros-compositor.cpp.gcov westeros-render-embedded.cpp.gcov westeros-render-gl.cpp.gcov essos/essos.cpp.gcov essos/essos-resmgr.cpp.gcov essos/essos-resmgr-uds.cpp.gcov brcm/westeros-render-nexus/westeros-render-nexus.cpp.gcov brcm/westeros-gl.cpp.gcov brcm/westeros-sink/westeros-sink.c.gcov brcm/westeros-sink/westeros-sink-soc.c.gcov
+  status=$?
   ;;
   drm)
   pushd drm
@@ -38,10 +42,11 @@ case $1 in
   gcov westeros-gl/libwesteros_gl_la-westeros-gl.cpp -o westeros-gl/.libs/ > /dev/null 2>&1
   cd ..
   ../parse-coverage westeros-compositor.cpp.gcov westeros-render-embedded.cpp.gcov westeros-render-gl.cpp.gcov essos/essos.cpp.gcov essos/essos-resmgr.cpp.gcov essos/essos-resmgr-uds.cpp.gcov drm/westeros-gl.c.gcov v4l2/westeros-sink/westeros-sink.c.gcov v4l2/westeros-sink/westeros-sink-soc.c.gcov
+  status=$?
   ;;
   *)
   echo "bad platform"
-  exit ;;
+  exit 1 ;;
 esac
 popd
-
+exit $status
